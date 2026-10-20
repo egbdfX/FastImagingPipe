@@ -847,8 +847,15 @@ static cudaError_t   fip_pipe_cuda_plan_npp                  (fip_pipe_cuda_stat
 
     npp_image_size->height = (int)pipe->param.image_size;
     npp_image_size->width  = (int)pipe->param.image_size;
-    nppGetStreamContext(npp_ctx);
-    npp_ctx->hStream       = pipe->stream.interpolation;
+    memset(npp_ctx, 0, sizeof(*npp_ctx));
+    npp_ctx->nCudaDeviceId                      = pipe->device.ordinal;
+    npp_ctx->nMultiProcessorCount               = pipe->device.props.multiProcessorCount;
+    npp_ctx->nMaxThreadsPerMultiProcessor       = pipe->device.props.maxThreadsPerMultiProcessor;
+    npp_ctx->nMaxThreadsPerBlock                = pipe->device.props.maxThreadsPerBlock;
+    npp_ctx->nSharedMemPerBlock                 = pipe->device.props.sharedMemPerBlock;
+    npp_ctx->nCudaDevAttrComputeCapabilityMajor = pipe->device.props.major;
+    npp_ctx->nCudaDevAttrComputeCapabilityMinor = pipe->device.props.minor;
+    npp_ctx->hStream                            = pipe->stream.interpolation;
     cudaStreamGetFlags(npp_ctx->hStream, &npp_ctx->nStreamFlags);
     nppiMaxGetBufferHostSize_32f_C1R_Ctx(*npp_image_size, &maxsz, *npp_ctx);
     pipe->wrkspc.npp.sz = (size_t)maxsz;
