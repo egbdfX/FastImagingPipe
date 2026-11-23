@@ -101,17 +101,6 @@ void fip_cpu_kernel_covariance_3df(double         cov [3][3],
     cov[2][1] = cov[1][2] = M21;
     cov[2][2] =             M22;
 }
-
-void fip_cpu_kernel_svd_3x3       (double         R[3][3],
-                                   const double   M[3][3],
-                                   const double   tolerance,
-                                   const size_t   max_iters){
-    (void)R;
-    (void)M;
-    (void)tolerance;
-    (void)max_iters;
-}
-
 void fip_cpu_kernel_transform_2d  (float        (*out)[2],
                                    const double   R[3][3],
                                    const double   mean[3],

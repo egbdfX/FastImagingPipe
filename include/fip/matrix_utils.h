@@ -133,6 +133,28 @@ void fip_matrix_3x3_castd2f     (float          D[3][3],
                                  int            op);
 
 
+/**
+ * @brief SVD of 3x3 symmetric real matrix M, returning right eigenvectors (V^T).
+ *
+ * Returned matrix Vt obeys certain astronomy-specific orientation rules.
+ *
+ * @param [in,out] Vt          Output right eigenvectors. Must be initialized
+ *                             to I (identity matrix). Guaranteed right-handed
+ *                             on output and sorted by descending eigenvalue.
+ * @param [in]     M           Input covariance matrix. Must be symmetric real.
+ * @param [in]     tolerance   Tolerance for iterative method. Default: 1e-10.
+ * @param [in]     max_iters   Maximum number of iterations for iterative method.
+ *                             (Currently, the internal decomposition uses Jacobi
+ *                             iterations). Default: 32.
+ */
+
+LIBFIP_PUBLIC
+void fip_matrix_3x3_svd           (double         Vt[3][3],
+                                   const double   M[3][3],
+                                   const double   tolerance,
+                                   const int      max_iters);
+
+
 /* End Extern "C" and Include Guard */
 #ifdef __cplusplus
 }

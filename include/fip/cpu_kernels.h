@@ -39,13 +39,6 @@ void fip_cpu_kernel_covariance_3df(double         cov [3][3],
                                    const double   mean[3],
                                    const double   alpha,
                                    const size_t   len);
-
-LIBFIP_PUBLIC
-void fip_cpu_kernel_svd_3x3       (double         R[3][3],
-                                   const double   M[3][3],
-                                   const double   tolerance,
-                                   const size_t   max_iters);
-
 LIBFIP_PUBLIC
 void fip_cpu_kernel_transform_2d  (float        (*out)[2],
                                    const double   R[3][3],
