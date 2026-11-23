@@ -6,7 +6,7 @@ project('FastImagingPipe',
     license_files:   ['LICENSE'],
     default_options: [
         'c_std=gnu11,c11,gnu99,c99',
-        'cpp_std=gnu++17,c++17,gnu++14,c++14,gnu++11,c++11',
+        'cpp_std=gnu++20,c++20,gnu++17,c++17,gnu++14,c++14,gnu++11,c++11',
         'cuda_std=c++14',
         'warning_level=3',
         'b_ndebug=if-release',
@@ -58,21 +58,26 @@ popt    = dependency('popt',                                  required: true,
 
 
 #
-# CASACore >= 3.7.0 has a requirement on C++17, and we must promote the C++
-# standard version to at least that version if we find such a new CASACore
-# and the Meson-selected C++ standard is too old.
+# CASACore >= 3.8.2 has a requirement on C++20;
+# CASACore >= 3.7.0 has a requirement on C++17;
+# And we must promote the C++ standard version to at least that version if we
+# find such a new CASACore and the Meson-selected C++ standard is too old.
 #
 # If our compiler or system does not support it, fail-fast at configure time
 # rather than allowing ourselves to proceed to a build-time failure.
 #
 # To do this, test-compile and -link any snippet of code featuring CASACore
-# things liable to break under C++11. Thus far, the includes alone were
-# discriminative-enough.
+# things liable to break under the relevant C++ version. Thus far, the includes
+# alone were discriminative-enough.
 #
 # There is a further complication. On some distributions, notably Ubuntu
 # 22.04, no pkgconfig file is distributed. We are forced to synthesize
 # a dependency ourselves, provided we can find it.
 #
+CASACORE_CPP20_TEST_SNIPPET = '''
+#include <casacore/casa/Quanta/MVTime.h>
+int main(void){return 0;}
+'''
 CASACORE_CPP17_TEST_SNIPPET = '''
 #include <casacore/tables/Tables/ArrayColumn.h>
 #include <casacore/tables/Tables/ScalarColumn.h>
@@ -119,7 +124,65 @@ endif
 
 casacore_override = {'cpp_std': get_option('cpp_std')}
 casacore_version  = casacore.version()
-if casacore_version.version_compare('>=3.7.0')
+if   casacore_version.version_compare('>=3.8.2')
+  if   casacore_override['cpp_std'] in ['none',  'c++98', 'c++0x', 'c++03',
+                                        'c++1y', 'c++11', 'c++14', 'c++17',
+                                        'c++1z']
+    casacore_override = {'cpp_std'  :   'c++20'}
+  elif casacore_override['cpp_std'] in ['gnu++98', 'gnu++0x', 'gnu++03',
+                                        'gnu++1y', 'gnu++11', 'gnu++14',
+                                        'gnu++17', 'gnu++1z']
+    casacore_override = {'cpp_std'  :   'gnu++20'}
+  elif casacore_override['cpp_std'] in ['vc++11', 'vc++14', 'vc++17']
+    casacore_override = {'cpp_std'  :   'vc++20'}
+  endif
+
+  # Forced test for "latest", since we don't know what standard it refers to.
+  # Otherwise, test only if a C++ standard promotion was found to be needed.
+  if (casacore_override['cpp_std'].endswith('latest') or
+      casacore_override['cpp_std'] != get_option('cpp_std'))
+    casacore_override_std_flag = casacore_override['cpp_std'].substring(
+        casacore_override['cpp_std'].startswith('vc++') ? 1 : 0
+    )
+    if cpp.get_argument_syntax() == 'msvc'
+      casacore_override_std_flag = '/std:'+casacore_override_std_flag
+    else
+      casacore_override_std_flag = '-std='+casacore_override_std_flag
+    endif
+  
+    assert(
+        cpp.compiles(CASACORE_CPP20_TEST_SNIPPET,
+            args:         [casacore_override_std_flag],
+            dependencies: [casacore],
+            name:         'CASACore C++20 Test Snippet'),
+        f'We found CASACore @casacore_version@ >= 3.8.2, which '+
+        f'requires C++20 support. However, Meson was given (or determined) '+
+        f'-Dcpp_std='+get_option('cpp_std')+' and we are unable to compile '+
+        f'under the higher C++20 standard (attempted with flag: '+
+        f'"@casacore_override_std_flag@"). '+
+        f'Aborting the build, because compiler is too old!'
+    )
+    assert(
+        cpp.links   (CASACORE_CPP20_TEST_SNIPPET,
+            args:         [casacore_override_std_flag],
+            dependencies: [casacore],
+            name:         'CASACore C++20 Test Snippet'),
+        f'We found CASACore @casacore_version@ >= 3.8.2, which '+
+        f'requires C++20 support. However, Meson was given (or determined) '+
+        f'-Dcpp_std='+get_option('cpp_std')+' and we are unable to link '+
+        f'under the higher C++20 standard (attempted with flag: '+
+        f'"@casacore_override_std_flag@"). '+
+        f'Aborting the build, likely because linker-found standard C++ '+
+        f'libraries are too old!'
+    )
+    message(f'Found CASACore @casacore_version@ >= 3.8.2, requiring C++20!')
+    message(f'Forcing promotion of C++ standard to C++20 with flag '+
+            f'"@casacore_override_std_flag@"!')
+  else
+    message(f'Found CASACore @casacore_version@ >= 3.8.2, requiring C++20!')
+    message(f'Compiling with C++ standard -Dcpp_std='+get_option('cpp_std')+'.')
+  endif
+elif casacore_version.version_compare('>=3.7.0')
   if   casacore_override['cpp_std'] in ['none',  'c++98', 'c++0x', 'c++03',
                                         'c++1y', 'c++11', 'c++14']
     casacore_override = {'cpp_std'  :   'c++17'}
