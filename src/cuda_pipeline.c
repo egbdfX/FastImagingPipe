@@ -1380,7 +1380,7 @@ static void          fip_pipe_cuda_stage_data_write          (void* const p){
     state->output_iter++;
 }
 
-int                  fip_pipe_cuda                           (fip_pipe_cuda_state*     pipe,
+int                  fip_pipe_cuda_run                       (fip_pipe_cuda_state*     pipe,
                                                               fip_pipe_cuda_input_cb   callback_input,
                                                               fip_pipe_cuda_output_cb  callback_output,
                                                               void*                    userdata0,

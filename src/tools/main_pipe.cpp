@@ -1082,8 +1082,8 @@ int main_pipe(int argc, char* argv[]){
     fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_SIZE,         unit_size);
     fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_NUM,          unit_num);
     fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_BIG_ENDIAN,        1);
-    rc = fip_pipe_cuda(pipe, input_cb, output_cb, &state, NULL,
-                             snap_start_final, snap_end_final);
+    rc = fip_pipe_cuda_run(pipe, input_cb, output_cb, &state, NULL,
+                                 snap_start_final, snap_end_final);
     fip_pipe_cuda_clear(&pipe);
 
 

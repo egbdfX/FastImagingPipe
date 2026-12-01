@@ -75,7 +75,7 @@ int  fip_pipe_cuda_get_opt     (fip_pipe_cuda_state*    pipe,
                                 void*                   val);
 
 LIBFIP_PUBLIC
-int  fip_pipe_cuda             (fip_pipe_cuda_state*     pipe,
+int  fip_pipe_cuda_run         (fip_pipe_cuda_state*     pipe,
                                 fip_pipe_cuda_input_cb   callback_input,
                                 fip_pipe_cuda_output_cb  callback_output,
                                 void*                    userdata0,
