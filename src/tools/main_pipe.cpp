@@ -30,6 +30,13 @@
 #define  NUM_BASELINES_FLAG      7
 #define  DIMENSION_2D_FLAG       8
 #define  DIMENSION_3D_FLAG       9
+#define  MIN_CHEB_MOM_FLAG      10
+#define  MAX_CHEB_MOM_FLAG      11
+#define  SET_CHEB_MOM_FLAG      12
+#define  TARGET_ALPHA_FLAG      13
+#define  TARGET_ERROR_FLAG      14
+#define  IS_SIGNED_FLAG         15
+#define  IS_ABSOLUTE_FLAG       16
 
 #define  NUM_BASELINES_FLAG_DEFAULT      -1
 #define  START_OFFSET_FLAG_DEFAULT       -1
@@ -734,6 +741,12 @@ int main_pipe(int argc, char* argv[]){
     int       verbose          = 0;
     int       gpu_ordinal      = 0;
     size_t    unit_num         = 0;
+    int       is_signed        = 0;
+    int       min_chebyshev_moments = 8;
+    int       set_chebyshev_moments = 16;
+    int       max_chebyshev_moments = 32;
+    int       target_alpha          = 10;
+    float     target_error          = 1e-2;
 
 
     /**
@@ -742,22 +755,31 @@ int main_pipe(int argc, char* argv[]){
 
     poptContext parser;
     struct poptOption fip_pipe_opts[] = {
-        {"help",          'h', POPT_ARG_NONE,     NULL,           HELP_FLAG,             "Print this help",            NULL},
-        {"input",         'i', POPT_ARG_STRING,   &input_name,    0,                     "Input",                      "FILE"},
-        {"output",        'o', POPT_ARG_STRING,   &output_name,   0,                     "Output",                     "FILE"},
-        {"2d",            '2', POPT_ARG_NONE,     NULL,           DIMENSION_2D_FLAG,     "2D coordinate selection",    NULL},
-        {"3d",            '3', POPT_ARG_NONE,     NULL,           DIMENSION_3D_FLAG,     "3D coordinate selection",    NULL},
-        {"snap-count",    'N', POPT_ARG_LONGLONG, &snap_count,    SNAP_COUNT_GE_3_FLAG,  "Number of snapshots",        "N"},
-        {"snap-start",    'S', POPT_ARG_LONGLONG, &snap_start,    START_OFFSET_FLAG,     "Starting snapshot# (incl.)", "N"},
-        {"snap-end",      'E', POPT_ARG_LONGLONG, &snap_end,      END_OFFSET_FLAG,       "Ending snapshot#   (excl.)", "N"},
-        {"image-size",    's', POPT_ARG_LONGLONG, &image_size,    0,                     "Image Size",                 "N"},
-        {"num-baselines", 'b', POPT_ARG_LONGLONG, &num_baselines, 0,                     "Number of baselines",        "N"},
-        {"cell-size",     'C', POPT_ARG_FLOAT,    &cell_size,     0,                     "Cell Size",                  "F>0.0"},
-        {"unit-size",     'u', POPT_ARG_LONGLONG, &unit_size,     0,                     "Unit Size",                  "N"},
-        {"gpu",           'g', POPT_ARG_INT,      &gpu_ordinal,   0,                     "GPU ordinal",                "N"},
-        {"verbose",       'v', POPT_ARG_NONE,     NULL,           VERBOSE_FLAG,          "Increase logging verbosity", NULL},
-        {"quiet",         'q', POPT_ARG_NONE,     NULL,           QUIET_FLAG,            "Decrease logging verbosity", NULL},
-        {NULL,             0,  POPT_ARG_NONE,     NULL,           0,                     NULL,                         NULL},
+        {"help",          'h', POPT_ARG_NONE,     NULL,                   HELP_FLAG,             "Print this help",                     NULL},
+        {"input",         'i', POPT_ARG_STRING,   &input_name,            0,                     "Input",                               "FILE"},
+        {"output",        'o', POPT_ARG_STRING,   &output_name,           0,                     "Output",                              "FILE"},
+        {"2d",            '2', POPT_ARG_NONE,     NULL,                   DIMENSION_2D_FLAG,     "2D coordinate selection",             NULL},
+        {"3d",            '3', POPT_ARG_NONE,     NULL,                   DIMENSION_3D_FLAG,     "3D coordinate selection",             NULL},
+        {"snap-count",    'N', POPT_ARG_LONGLONG, &snap_count,            SNAP_COUNT_GE_3_FLAG,  "Number of snapshots",                 "N"},
+        {"snap-start",    'S', POPT_ARG_LONGLONG, &snap_start,            START_OFFSET_FLAG,     "Starting snapshot# (incl.)",          "N"},
+        {"snap-end",      'E', POPT_ARG_LONGLONG, &snap_end,              END_OFFSET_FLAG,       "Ending snapshot#   (excl.)",          "N"},
+        {"image-size",    's', POPT_ARG_LONGLONG, &image_size,            0,                     "Image Size",                          "N"},
+        {"num-baselines", 'b', POPT_ARG_LONGLONG, &num_baselines,         0,                     "Number of baselines",                 "N"},
+        {"cell-size",     'C', POPT_ARG_FLOAT,    &cell_size,             0,                     "Cell Size",                           "F>0.0"},
+        {"unit-size",     'u', POPT_ARG_LONGLONG, &unit_size,             0,                     "Unit Size",                           "N"},
+        {"gpu",           'g', POPT_ARG_INT,      &gpu_ordinal,           0,                     "GPU ordinal",                         "N"},
+        {"verbose",       'v', POPT_ARG_NONE,     NULL,                   VERBOSE_FLAG,          "Increase logging verbosity",          NULL},
+        {"quiet",         'q', POPT_ARG_NONE,     NULL,                   QUIET_FLAG,            "Decrease logging verbosity",          NULL},
+        {"cheb-mom-min",    0, POPT_ARG_INT,      &min_chebyshev_moments, MIN_CHEB_MOM_FLAG,     "Minimum number of Chebyshev moments", "N"},
+        {"cheb-mom-max",    0, POPT_ARG_INT,      &max_chebyshev_moments, MAX_CHEB_MOM_FLAG,     "Maximum number of Chebyshev moments", "N"},
+        {"cheb-mom",      'K', POPT_ARG_INT,      &set_chebyshev_moments, SET_CHEB_MOM_FLAG,     "Set number of Chebyshev moments",     "N"},
+        {"target-alpha",    0, POPT_ARG_INT,      &target_alpha,          TARGET_ALPHA_FLAG,     "Target alpha",                        "N"},
+        {"target-error",    0, POPT_ARG_FLOAT,    &target_error,          TARGET_ERROR_FLAG,     "Target error",                        "F>0.0"},
+        {"signed",          0, POPT_ARG_NONE,     NULL,                   IS_SIGNED_FLAG,        "Signed   (skip fabs)",                NULL},
+        {"no-absolute",     0, POPT_ARG_NONE,     NULL,                   IS_SIGNED_FLAG,        "Signed   (skip fabs)",                NULL},
+        {"absolute",        0, POPT_ARG_NONE,     NULL,                   IS_ABSOLUTE_FLAG,      "Absolute (use  fabs)",                NULL},
+        {"no-signed",       0, POPT_ARG_NONE,     NULL,                   IS_ABSOLUTE_FLAG,      "Absolute (use  fabs)",                NULL},
+        {NULL,              0, POPT_ARG_NONE,     NULL,                   0,                     NULL,                                  NULL},
     };
     struct poptAlias help_alias = {NULL, '?', 0, NULL};
 
@@ -823,6 +845,13 @@ int main_pipe(int argc, char* argv[]){
             case DIMENSION_2D_FLAG:      /* --2d */
             case DIMENSION_3D_FLAG:      /* --3d */
                 num_dimensions = rc == DIMENSION_2D_FLAG ? 2 : 3;
+                break;
+            case SET_CHEB_MOM_FLAG:
+                min_chebyshev_moments = max_chebyshev_moments = set_chebyshev_moments;
+                break;
+            case IS_SIGNED_FLAG:         /* --signed,    --no-absolute */
+            case IS_ABSOLUTE_FLAG:       /* --no-signed, --absolute */
+                is_signed = rc == IS_SIGNED_FLAG;
                 break;
             case VERBOSE_FLAG:           /* --verbose, -v */
                 if(verbose <= INT_MAX-10)
@@ -1073,15 +1102,21 @@ int main_pipe(int argc, char* argv[]){
     state.skip(snap_start_final);
     if(fip_pipe_cuda_alloc(&pipe))
         goto finalexit;
-    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_SINGLE_IMAGE_MODE, 0);
-    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_GPU_ORDINAL,       gpu_ordinal);
-    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_VERBOSITY_LEVEL,   verbose);
-    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_NUM_BASELINES,     num_baselines);
-    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_IMAGE_SIZE,        image_size);
-    fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_CELL_SIZE,         cell_size);
-    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_SIZE,         unit_size);
-    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_NUM,          unit_num);
-    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_BIG_ENDIAN,        1);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_SINGLE_IMAGE_MODE,     0);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_GPU_ORDINAL,           gpu_ordinal);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_VERBOSITY_LEVEL,       verbose);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_NUM_DIMENSIONS,        num_dimensions);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_NUM_BASELINES,         num_baselines);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_IMAGE_SIZE,            image_size);
+    fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_CELL_SIZE,             cell_size);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_SIZE,             unit_size);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_NUM,              unit_num);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_TARGET_ALPHA,          target_alpha);
+    fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_TARGET_ERROR,          target_error);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS, min_chebyshev_moments);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS, max_chebyshev_moments);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_SIGNED,                is_signed);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_BIG_ENDIAN,            1);
     rc = fip_pipe_cuda_run(pipe, input_cb, output_cb, &state, NULL,
                                  snap_start_final, snap_end_final);
     fip_pipe_cuda_clear(&pipe);
