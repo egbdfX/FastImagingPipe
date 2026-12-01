@@ -19,6 +19,7 @@
 #include <casacore/tables/Tables/TableRecord.h>
 #include <casacore/tables/TaQL.h>
 
+#include "fip/matrix_utils.h"
 #include "fip/cuda_image.h"
 #include "fits_utils.h"
 
@@ -71,7 +72,7 @@ struct FIPImageState{
                      weight_array      (ref.weight_array),
                      weight            (ref.weight),
                      has_old_transform (ref.has_old_transform){
-        memcpy(old_transform, ref.old_transform, sizeof(old_transform));
+        fip_matrix_3x3_copyf(old_transform, ref.old_transform, 0);
         ref.reset();
     }
 
@@ -98,7 +99,7 @@ struct FIPImageState{
         weight_array        = ref.weight_array;
         weight              = ref.weight;
 
-        memcpy(old_transform, ref.old_transform, sizeof(old_transform));
+        fip_matrix_3x3_copyf(old_transform, ref.old_transform, 0);
         has_old_transform   = ref.has_old_transform;
         ref.reset();
         return std::move(*this);
@@ -168,8 +169,8 @@ struct FIPImageState{
     }
 
     FIPImageState&& resetTransform(void){
+        fip_matrix_3x3_zero(old_transform);
         has_old_transform = 0;
-        memset(old_transform, 0, sizeof(old_transform));
         return std::move(*this);
     }
 
@@ -511,7 +512,8 @@ struct FIPImageState{
 
 
         /* Coordinates, Part II: Covariance. */
-        Double covariance[3][3] = {{0,0,0}, {0,0,0}, {0,0,0}};
+        Double covariance[3][3];
+        fip_matrix_3x3_zero(covariance);
         for(size_t i=0;i<num_rows;i++){
             u = uvw[3*i+0];
             v = uvw[3*i+1];
@@ -536,88 +538,50 @@ struct FIPImageState{
 
 
         /* Coordinates, Part III: SVD. */
-        float covariancef [3][3] = {{(float)covariance[0][0], (float)covariance[0][1], (float)covariance[0][2]},
-                                    {(float)covariance[1][0], (float)covariance[1][1], (float)covariance[1][2]},
-                                    {(float)covariance[2][0], (float)covariance[2][1], (float)covariance[2][2]}};
-        float eigenvalues    [3] =  {0,0,0};
-        float eigenvectors[3][3] = {{1,0,0}, {0,1,0}, {0,0,1}};
-        jacobi_eigen_3x3((float*)covariancef, eigenvalues, (float*)eigenvectors);
-
-        transform[0][0] = eigenvectors[0][2];
-        transform[1][0] = eigenvectors[0][1];
-        transform[0][1] = eigenvectors[1][2];
-        transform[1][1] = eigenvectors[1][1];
-        transform[0][2] = eigenvectors[2][2];
-        transform[1][2] = eigenvectors[2][1];
-
-        if(transform[0][0] < 0){
-            transform[0][0] = -transform[0][0];
-            transform[0][1] = -transform[0][1];
-            transform[0][2] = -transform[0][2];
-        }
+        Double eigenvectors[3][3];
+        fip_matrix_3x3_identity(eigenvectors);
+        fip_matrix_3x3_svd     (eigenvectors, covariance, 1e-10, 32);
+        fip_matrix_3x3_castd2f (transform,    eigenvectors, 0);
 
         if(transform[1][1]*array_center >= 0){
+            /* Orient row 1 against array_center */
             transform[1][0] = -transform[1][0];
             transform[1][1] = -transform[1][1];
             transform[1][2] = -transform[1][2];
+
+            /* Reorient row 2 to maintain basis right-handedness. */
+            transform[2][0] = -transform[2][0];
+            transform[2][1] = -transform[2][1];
+            transform[2][2] = -transform[2][2];
         }
-
-        const float r00 = transform[0][0];
-        const float r01 = transform[0][1];
-        const float r02 = transform[0][2];
-        const float r10 = transform[1][0];
-        const float r11 = transform[1][1];
-        const float r12 = transform[1][2];
-
-        float r20 = r01*r12 - r02*r11;
-        float r21 = r02*r10 - r00*r12;
-        float r22 = r00*r11 - r01*r10;
-        normalize3(&r20, &r21, &r22);
-
-        transform[2][0] = r20;
-        transform[2][1] = r21;
-        transform[2][2] = r22;
 
 
         /* Coordinates, Part IV: Align against previous transform. */
         if(has_old_transform){
-            float dp0 = old_transform[0][0]*transform[0][0] +
-                        old_transform[0][1]*transform[0][1] +
-                        old_transform[0][2]*transform[0][2];
-            if(dp0 < 0){
+            int vec0negate = (old_transform[0][0]*transform[0][0] +
+                              old_transform[0][1]*transform[0][1] +
+                              old_transform[0][2]*transform[0][2]) < 0;
+            int vec1negate = (old_transform[1][0]*transform[1][0] +
+                              old_transform[1][1]*transform[1][1] +
+                              old_transform[1][2]*transform[1][2]) < 0;
+
+            if(vec0negate){
                 transform[0][0] = -transform[0][0];
                 transform[0][1] = -transform[0][1];
                 transform[0][2] = -transform[0][2];
             }
-
-            float dp1 = old_transform[1][0]*transform[1][0] +
-                        old_transform[1][1]*transform[1][1] +
-                        old_transform[1][2]*transform[1][2];
-            if(dp1 < 0){
+            if(vec1negate){
                 transform[1][0] = -transform[1][0];
                 transform[1][1] = -transform[1][1];
                 transform[1][2] = -transform[1][2];
             }
-
-            if(dp0 < 0 || dp1 < 0){
-                const float r00 = transform[0][0];
-                const float r01 = transform[0][1];
-                const float r02 = transform[0][2];
-                const float r10 = transform[1][0];
-                const float r11 = transform[1][1];
-                const float r12 = transform[1][2];
-
-                float r20 = r01*r12 - r02*r11;
-                float r21 = r02*r10 - r00*r12;
-                float r22 = r00*r11 - r01*r10;
-                normalize3(&r20, &r21, &r22);
-
-                transform[2][0] = r20;
-                transform[2][1] = r21;
-                transform[2][2] = r22;
+            if(vec0negate^vec1negate){
+                transform[2][0] = -transform[2][0];
+                transform[2][1] = -transform[2][1];
+                transform[2][2] = -transform[2][2];
             }
         }
-        memcpy(old_transform, transform, sizeof(old_transform[0][0])*3*3);
+        fip_matrix_3x3_copyf(old_transform, transform, 0);
         has_old_transform = 1;
 
 
@@ -641,120 +605,6 @@ struct FIPImageState{
         }
         i = num_rows*num_channels;
         memset((void*)&coordinates[i], 0, 2*(num_baselines-i)*sizeof(*coordinates));
-    }
-
-    static void jacobi_eigen_3x3(float* matrix, float* eigenvalues, float* eigenvectors){
-        eigenvectors[0] = 1.0f;
-        eigenvectors[1] = 0.0f;
-        eigenvectors[2] = 0.0f;
-        eigenvectors[3] = 0.0f;
-        eigenvectors[4] = 1.0f;
-        eigenvectors[5] = 0.0f;
-        eigenvectors[6] = 0.0f;
-        eigenvectors[7] = 0.0f;
-        eigenvectors[8] = 1.0f;
-
-        for (int iter = 0; iter < 16; ++iter) {
-            int p = 0;
-            int q = 1;
-            float max_offdiag = fabsf(matrix[1]);
-            const float a02 = fabsf(matrix[2]);
-            const float a12 = fabsf(matrix[5]);
-            if (a02 > max_offdiag) {
-                p = 0;
-                q = 2;
-                max_offdiag = a02;
-            }
-            if (a12 > max_offdiag) {
-                p = 1;
-                q = 2;
-                max_offdiag = a12;
-            }
-            const float diag_scale = fmaxf(
-                1.0f,
-                fmaxf(fabsf(matrix[0]), fmaxf(fabsf(matrix[4]), fabsf(matrix[8])))
-            );
-            if (max_offdiag <= 1.0e-6f * diag_scale) {
-                break;
-            }
-
-            const float app = matrix[p * 3 + p];
-            const float aqq = matrix[q * 3 + q];
-            const float apq = matrix[p * 3 + q];
-            const float tau = (aqq - app) / (2.0f * apq);
-            const float tau_sign = tau < 0.0f ? -1.0f : 1.0f;
-            const float t = tau_sign / (fabsf(tau) + sqrtf(1.0f + tau * tau));
-            const float c = 1.0f/sqrtf(1.0f + t * t);
-            const float s = t * c;
-
-            for (int k = 0; k < 3; ++k) {
-                if (k != p && k != q) {
-                    const float akp = matrix[k * 3 + p];
-                    const float akq = matrix[k * 3 + q];
-                    const float new_akp = c * akp - s * akq;
-                    const float new_akq = s * akp + c * akq;
-                    matrix[k * 3 + p] = new_akp;
-                    matrix[p * 3 + k] = new_akp;
-                    matrix[k * 3 + q] = new_akq;
-                    matrix[q * 3 + k] = new_akq;
-                }
-            }
-
-            matrix[p * 3 + p] = c * c * app - 2.0f * c * s * apq + s * s * aqq;
-            matrix[q * 3 + q] = s * s * app + 2.0f * c * s * apq + c * c * aqq;
-            matrix[p * 3 + q] = 0.0f;
-            matrix[q * 3 + p] = 0.0f;
-
-            for (int row = 0; row < 3; ++row) {
-                const float vip = eigenvectors[row * 3 + p];
-                const float viq = eigenvectors[row * 3 + q];
-                eigenvectors[row * 3 + p] = c * vip - s * viq;
-                eigenvectors[row * 3 + q] = s * vip + c * viq;
-            }
-        }
-
-        eigenvalues[0] = matrix[0];
-        eigenvalues[1] = matrix[4];
-        eigenvalues[2] = matrix[8];
-        if (eigenvalues[0] > eigenvalues[1]) {
-            swap_eigen_columns(eigenvalues, eigenvectors, 0, 1);
-        }
-        if (eigenvalues[1] > eigenvalues[2]) {
-            swap_eigen_columns(eigenvalues, eigenvectors, 1, 2);
-        }
-        if (eigenvalues[0] > eigenvalues[1]) {
-            swap_eigen_columns(eigenvalues, eigenvectors, 0, 1);
-        }
-
-        for (int col = 0; col < 3; ++col) {
-            float x = eigenvectors[0 * 3 + col];
-            float y = eigenvectors[1 * 3 + col];
-            float z = eigenvectors[2 * 3 + col];
-            normalize3(&x, &y, &z);
-            eigenvectors[0 * 3 + col] = x;
-            eigenvectors[1 * 3 + col] = y;
-            eigenvectors[2 * 3 + col] = z;
-        }
-    }
-
-    static void swap_eigen_columns(float* eigenvalues, float* eigenvectors, int a, int b){
-        const float value = eigenvalues[a];
-        eigenvalues[a] = eigenvalues[b];
-        eigenvalues[b] = value;
-        for (int row = 0; row < 3; ++row) {
-            const float vector_value = eigenvectors[row * 3 + a];
-            eigenvectors[row * 3 + a] = eigenvectors[row * 3 + b];
-            eigenvectors[row * 3 + b] = vector_value;
-        }
-    }
-
-    static void normalize3(float* x, float* y, float* z) {
-        const float norm = sqrtf((*x) * (*x) + (*y) * (*y) + (*z) * (*z));
-        if (norm > 0.0f) {
-            *x /= norm;
-            *y /= norm;
-            *z /= norm;
-        }
     }
 
 
