@@ -132,12 +132,19 @@ struct fip_pipe_cuda_state{
 
     struct{
         int    verbose;
-        size_t num_baselines;
+        int    single_image_mode;
+        int    num_dimensions;
+        int    num_baselines;
         size_t image_size;
         float  cell_size;
         size_t grid_size;
         size_t unit_size;
         size_t unit_num;
+        int    max_chebyshev_moments;
+        int    min_chebyshev_moments;
+        float  target_error;
+        int    target_alpha;
+        int    is_signed;
         int    big_endian;
     } param;
 
@@ -378,30 +385,143 @@ static size_t        ceiling_divide(size_t a, size_t b) {
 
 /* FIP CUDA pipeline functions */
 
-int                  fip_pipe_cuda_alloc                     (fip_pipe_cuda_state**    pipe_ptr,
-                                                              const int                verbose,
-                                                              const int                gpu_ordinal,
-                                                              const size_t             num_baselines,
-                                                              const size_t             image_size,
-                                                              const float              cell_size,
-                                                              const size_t             unit_size,
-                                                              const size_t             unit_num,
-                                                              const int                big_endian){
+int                  fip_pipe_cuda_alloc                     (fip_pipe_cuda_state**    pipe_ptr){
     fip_pipe_cuda_state* pipe;
 
-    if(!pipe_ptr || !(*pipe_ptr = pipe = calloc(1, sizeof(*pipe))))
+    if(!pipe_ptr || !(pipe = calloc(1, sizeof(*pipe))))
         return -1;
 
-    pipe->param.verbose       = verbose;
-    pipe->device.ordinal      = gpu_ordinal;
-    pipe->param.num_baselines = num_baselines;
-    pipe->param.grid_size     = (image_size*3+1)/2; // * 1.5, rounding up;
-    pipe->param.image_size    = image_size;
-    pipe->param.cell_size     = cell_size;
-    pipe->param.unit_size     = unit_size;
-    pipe->param.unit_num      = unit_num;
-    pipe->param.big_endian    = big_endian;
+    /* Set non-zero defaults */
+    pipe->param.num_dimensions        = 2;
+    pipe->param.image_size            = 1024;
+    pipe->param.grid_size             = 1536;
+    pipe->param.cell_size             = 0.000020595;
+    pipe->param.unit_size             = 32;
+    pipe->param.unit_num              = 32;
+    pipe->param.min_chebyshev_moments =  8;
+    pipe->param.max_chebyshev_moments = 32;
+    pipe->param.target_error          = 1e-2;
+    pipe->param.target_alpha          = 10;
 
+    *pipe_ptr = pipe;
+    return 0;
+}
+
+int                  fip_pipe_cuda_set_opt                   (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              void*                    val){
+    char* end = NULL;
+    int   ord = 0;
+    switch(opt){
+        case FIP_PIPE_OPT_VERBOSITY_LEVEL:
+        case FIP_PIPE_OPT_SINGLE_IMAGE_MODE:
+        case FIP_PIPE_OPT_NUM_DIMENSIONS:
+        case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:
+        case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:
+        case FIP_PIPE_OPT_TARGET_ALPHA:
+        case FIP_PIPE_OPT_BIG_ENDIAN:
+        case FIP_PIPE_OPT_SIGNED:
+            return fip_pipe_cuda_set_opt_int (pipe, opt, *(int*)val);
+        case FIP_PIPE_OPT_NUM_BASELINES:
+        case FIP_PIPE_OPT_IMAGE_SIZE:
+        case FIP_PIPE_OPT_UNIT_SIZE:
+        case FIP_PIPE_OPT_UNIT_NUM:
+            return fip_pipe_cuda_set_opt_uint(pipe, opt, *(size_t*)val);
+        case FIP_PIPE_OPT_CELL_SIZE:
+        case FIP_PIPE_OPT_TARGET_ERROR:
+            return fip_pipe_cuda_set_opt_flt (pipe, opt, *(float*)val);
+        case FIP_PIPE_OPT_GPU_ORDINAL:
+            ord = strtoll((const char*)val, &end, 10);
+            if(end == (char*)val || *end)
+                return -1;
+            return fip_pipe_cuda_set_opt_int (pipe, opt, ord);
+        default:
+            return -1;
+    }
+    return 0;
+}
+int                  fip_pipe_cuda_set_opt_int               (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              intmax_t                 val){
+    switch(opt){
+        case FIP_PIPE_OPT_VERBOSITY_LEVEL:        pipe->param.verbose               = val; break;
+        case FIP_PIPE_OPT_SINGLE_IMAGE_MODE:      pipe->param.single_image_mode     = val; break;
+        case FIP_PIPE_OPT_NUM_DIMENSIONS:         pipe->param.num_dimensions        = val; break;
+        case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:  pipe->param.max_chebyshev_moments = val; break;
+        case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:  pipe->param.min_chebyshev_moments = val; break;
+        case FIP_PIPE_OPT_TARGET_ALPHA:           pipe->param.target_alpha          = val; break;
+        case FIP_PIPE_OPT_BIG_ENDIAN:             pipe->param.big_endian            = val; break;
+        case FIP_PIPE_OPT_SIGNED:                 pipe->param.is_signed             = val; break;
+        case FIP_PIPE_OPT_GPU_ORDINAL:            pipe->device.ordinal              = val; break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+int                  fip_pipe_cuda_set_opt_uint              (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              uintmax_t                val){
+    switch(opt){
+        case FIP_PIPE_OPT_NUM_BASELINES: pipe->param.num_baselines = val; break;
+        case FIP_PIPE_OPT_UNIT_SIZE:     pipe->param.unit_size     = val; break;
+        case FIP_PIPE_OPT_UNIT_NUM:      pipe->param.unit_num      = val; break;
+        case FIP_PIPE_OPT_IMAGE_SIZE:
+            pipe->param.image_size    = val;
+            pipe->param.grid_size     = (pipe->param.image_size*3+1)/2; /* x1.5, rounding up; */
+        break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+int                  fip_pipe_cuda_set_opt_flt               (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              float                    val){
+    switch(opt){
+        case FIP_PIPE_OPT_CELL_SIZE:     pipe->param.cell_size     = val; break;
+        case FIP_PIPE_OPT_TARGET_ERROR:  pipe->param.target_error  = val; break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+int                  fip_pipe_cuda_set_opt_dbl               (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              double                   val){
+    (void)pipe;
+    (void)opt;
+    (void)val;
+    switch(opt){
+        default:
+            return -1;
+    }
+    return 0;
+}
+int                  fip_pipe_cuda_get_opt                   (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_option          opt,
+                                                              void*                    val){
+    switch(opt){
+        #define SIMPLE_CASE(e, src) \
+            case e: memcpy(val, &src, sizeof(src)); break;
+        SIMPLE_CASE(FIP_PIPE_OPT_VERBOSITY_LEVEL,       pipe->param.verbose)
+        SIMPLE_CASE(FIP_PIPE_OPT_SINGLE_IMAGE_MODE,     pipe->param.single_image_mode)
+        SIMPLE_CASE(FIP_PIPE_OPT_NUM_BASELINES,         pipe->param.num_baselines)
+        SIMPLE_CASE(FIP_PIPE_OPT_IMAGE_SIZE,            pipe->param.image_size)
+        SIMPLE_CASE(FIP_PIPE_OPT_CELL_SIZE,             pipe->param.cell_size)
+        SIMPLE_CASE(FIP_PIPE_OPT_UNIT_SIZE,             pipe->param.unit_size)
+        SIMPLE_CASE(FIP_PIPE_OPT_UNIT_NUM,              pipe->param.unit_num)
+        SIMPLE_CASE(FIP_PIPE_OPT_NUM_DIMENSIONS,        pipe->param.num_dimensions)
+        SIMPLE_CASE(FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS, pipe->param.min_chebyshev_moments)
+        SIMPLE_CASE(FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS, pipe->param.max_chebyshev_moments)
+        SIMPLE_CASE(FIP_PIPE_OPT_TARGET_ERROR,          pipe->param.target_error)
+        SIMPLE_CASE(FIP_PIPE_OPT_TARGET_ALPHA,          pipe->param.target_alpha)
+        SIMPLE_CASE(FIP_PIPE_OPT_SIGNED,                pipe->param.is_signed)
+        SIMPLE_CASE(FIP_PIPE_OPT_BIG_ENDIAN,            pipe->param.big_endian)
+        #undef  SIMPLE_CASE
+        case FIP_PIPE_OPT_GPU_ORDINAL:
+        default:
+            return -1;
+    }
     return 0;
 }
 

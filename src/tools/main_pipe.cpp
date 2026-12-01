@@ -1071,9 +1071,17 @@ int main_pipe(int argc, char* argv[]){
      */
 
     state.skip(snap_start_final);
-    if(fip_pipe_cuda_alloc(&pipe, verbose, gpu_ordinal, num_baselines,
-                           image_size, cell_size, unit_size, unit_num, 1))
+    if(fip_pipe_cuda_alloc(&pipe))
         goto finalexit;
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_SINGLE_IMAGE_MODE, 0);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_GPU_ORDINAL,       gpu_ordinal);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_VERBOSITY_LEVEL,   verbose);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_NUM_BASELINES,     num_baselines);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_IMAGE_SIZE,        image_size);
+    fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_CELL_SIZE,         cell_size);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_SIZE,         unit_size);
+    fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_NUM,          unit_num);
+    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_BIG_ENDIAN,        1);
     rc = fip_pipe_cuda(pipe, input_cb, output_cb, &state, NULL,
                              snap_start_final, snap_end_final);
     fip_pipe_cuda_clear(&pipe);
