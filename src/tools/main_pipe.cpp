@@ -60,6 +60,7 @@ struct FIPPipelineState{
                      num_channels      (ref.num_channels),
                      num_baselines     (ref.num_baselines),
                      num_snapshots     (ref.num_snapshots),
+                     num_dims          (ref.num_dims),
                      output            (ref.output),
                      output_fd         (ref.output_fd),
                      output_base_offset(ref.output_base_offset),
@@ -84,6 +85,8 @@ struct FIPPipelineState{
         chan_freq_array     = ref.chan_freq_array;
         chan_freq           = ref.chan_freq;
         array_center        = ref.array_center;
+
+        num_dims            = ref.num_dims;
 
         output              = ref.output;
         output_fd           = ref.output_fd;
@@ -496,7 +499,7 @@ struct FIPPipelineState{
 
 
         /* Coordinates, Part I: Mean. */
-        Double x0avg=0, x1avg=0, x2avg=0, x0, x1, x2, u, v, w, r0, r1;
+        Double x0avg=0, x1avg=0, x2avg=0, x0, x1, x2, u, v, w, r0, r1, r2;
         for(size_t i=0;i<num_rows;i++){
             x0avg += uvw[3*i+0] * (chan_freq_sum / K_SPEED_OF_LIGHT); /* u */
             x1avg += uvw[3*i+1] * (chan_freq_sum / K_SPEED_OF_LIGHT); /* v */
@@ -593,14 +596,23 @@ struct FIPPipelineState{
             r1 = transform[1][0]*x0 +
                  transform[1][1]*x1 +
                  transform[1][2]*x2;
+            r2 = transform[2][0]*x0 +
+                 transform[2][1]*x1 +
+                 transform[2][2]*x2;
 
             for(size_t j=0;j<num_channels;j++){
-                coordinates[2*(num_channels*i+j) + 0] = r0*chan_freq[j];
-                coordinates[2*(num_channels*i+j) + 1] = r1*chan_freq[j];
+                if(num_dims == 2){
+                    coordinates[num_dims*(num_channels*i+j) + 0] = r0*chan_freq[j];
+                    coordinates[num_dims*(num_channels*i+j) + 1] = r1*chan_freq[j];
+                }else{
+                    coordinates[num_dims*(num_channels*i+j) + 0] = r0*chan_freq[j];
+                    coordinates[num_dims*(num_channels*i+j) + 1] = r1*chan_freq[j];
+                    coordinates[num_dims*(num_channels*i+j) + 2] = r2*chan_freq[j];
+                }
             }
         }
         i = num_rows*num_channels;
-        memset((void*)&coordinates[i], 0, 2*(num_baselines-i)*sizeof(*coordinates));
+        memset((void*)&coordinates[i], 0, num_dims*(num_baselines-i)*sizeof(*coordinates));
     }
 
 
@@ -613,6 +625,7 @@ struct FIPPipelineState{
     long long     num_channels        = 0;
     long long     num_baselines       = 0;
     long long     num_snapshots       = 0;
+    long long     num_dims            = 2;
 
     fitsfile*     output              = NULL;
     int           output_fd           = -1;
@@ -853,13 +866,11 @@ int main_pipe(int argc, char* argv[]){
         output_name = fip_strdup("output.fits");
 
     /**
-     * We don't actually support 3D coordinate systems yet.
+     * Set number of dimensions.
      */
 
-    if(num_dimensions != 2){
-        fprintf(stderr, "Error: 3D coordinate processing not yet implemented!\n");
-        rc = EXIT_FAILURE;
-    }
+    state.num_dims = num_dimensions;
+
 
     poptfail:
     poptFreeContext(parser);
