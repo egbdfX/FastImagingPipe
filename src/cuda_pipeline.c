@@ -1179,15 +1179,19 @@ static cufftResult   fip_pipe_cuda_fft_plan                  (fip_pipe_cuda_stat
         fprintf(stderr, "Cannot create cuFFT plan! (%d)\n", (int)cufftError);
         return cufftError;
     }
+    if((cufftError = cufftSetAutoAllocation(pipe->wrkspc.cufft.plan, 0))){
+        fprintf(stderr, "Cannot disable cuFFT auto workspace allocation! (%d)\n", (int)cufftError);
+        return cufftError;
+    }
     if((cufftError = cufftSetStream(pipe->wrkspc.cufft.plan, pipe->stream.fft))){
         fprintf(stderr, "Cannot assign stream to cuFFT plan! (%d)\n", (int)cufftError);
         fip_pipe_cuda_fft_destroy(pipe);
         return cufftError;
     }
-    if((cufftError = cufftPlanMany(&pipe->wrkspc.cufft.plan, 2, n,
-                                   strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
-                                   strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
-                                   CUFFT_C2C, 1))){
+    if((cufftError = cufftMakePlanMany(pipe->wrkspc.cufft.plan, 2, n,
+                                       strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
+                                       strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
+                                       CUFFT_C2C, 1, &pipe->wrkspc.cufft.sz))){
         fprintf(stderr, "Cannot make cuFFT plan for grid of size %zu (%d)\n",
                         pipe->param.grid_size, (int)cufftError);
         fip_pipe_cuda_fft_destroy(pipe);
@@ -1516,17 +1520,34 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_stat
         pipe->wrkspc.conv_corr_kernel  = (void*)((char*)ptr + off_kernel);
         pipe->ring.transform_gpu       = (void*)((char*)ptr + off_transform);
         pipe->ring.max_gpu             = (void*)((char*)ptr + off_maxall);
+
+        cufftSetWorkArea(pipe->wrkspc.cufft.plan,
+                         pipe->wrkspc.cufft.ptr);
     }
     return cudaError;
 }
 
-static cudaError_t   fip_pipe_cuda_mem_alloc                 (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_mem_alloc_early           (fip_pipe_cuda_state*     pipe){
+    cudaError_t cudaError = cudaSuccess;
+
+    if(fip_pipe_cuda_mem_alloc_grid_gpu        (pipe)){
+        cudaError = cudaGetLastError();
+        fprintf(stderr, "ERROR! Failed to allocate memmory.\n"
+                        "CUDA error code: %d; string: %s;\n",
+                        (int)cudaError,
+                        cudaGetErrorString(cudaError));
+        fip_pipe_cuda_mem_free(pipe);
+    }
+
+    return cudaError;
+}
+
+static cudaError_t   fip_pipe_cuda_mem_alloc_late            (fip_pipe_cuda_state*     pipe){
     cudaError_t cudaError = cudaSuccess;
 
     if(fip_pipe_cuda_mem_alloc_vis_bin_pinned  (pipe) ||
        fip_pipe_cuda_mem_alloc_vis_bin_gpu     (pipe) ||
        fip_pipe_cuda_mem_alloc_transform_pinned(pipe) ||
-       fip_pipe_cuda_mem_alloc_grid_gpu        (pipe) ||
        fip_pipe_cuda_mem_alloc_image_gpu       (pipe) ||
        fip_pipe_cuda_mem_alloc_result_gpu      (pipe) ||
        fip_pipe_cuda_mem_alloc_result_pinned   (pipe) ||
@@ -1710,26 +1731,30 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
 
 
     /**
-     * NPP Context initialization
+     * NPP & cuFFT planning/context initialization.
+     * Ring Buffer memory allocation (early & late).
+     *
+     * cuFFT requires the stride of the data to calculate a workspace size, but
+     * that stride can be obtained only by calling cudaMallocPitched().
+     * Therefore it is not possible to compute all memory requirements up front
+     * and allocate them in one phase.
+     *
+     * Instead, do:
+     *
+     *   1. Plan NPP (no requirements, cheap, fail-fast for NPP);
+     *   2. Early-stage memory allocation where only the grid ring-buffer is allocated;
+     *   3. Plan the FFT;
+     *   4. Late-stage memory allocation for all other ring-buffers and miscellaneous
+     *      other allocations and initializations.
      */
 
     if(fip_pipe_cuda_npp_plan(pipe))
         return -1;
-
-
-    /**
-     * Ring Buffer and Miscellaneous memory allocations and initializations.
-     */
-
-    if(fip_pipe_cuda_mem_alloc(pipe))
+    if(fip_pipe_cuda_mem_alloc_early(pipe))
         return -1;
-
-
-    /**
-     * cuFFT Plan creation
-     */
-
     if(fip_pipe_cuda_fft_plan(pipe))
+        return -1;
+    if(fip_pipe_cuda_mem_alloc_late(pipe))
         return -1;
 
 
