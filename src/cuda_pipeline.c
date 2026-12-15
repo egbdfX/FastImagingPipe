@@ -353,9 +353,17 @@ struct fip_pipe_cuda_state{
 
     struct{
         struct{
-            void*   ptr;
-            size_t  sz;
-        } cufft, npp;
+            void*            ptr;
+            size_t           sz;
+            cufftHandle      plan;
+        } cufft;
+
+        struct{
+            void*            ptr;
+            size_t           sz;
+            NppStreamContext ctx;
+            NppiSize         image_size;
+        } npp;
 
         void*       conv_corr_kernel;
     } wrkspc;
@@ -376,9 +384,24 @@ struct fip_pipe_cuda_state{
  * @return Quotient, rounded up to nearest integer.
  */
 
-static size_t        ceiling_divide(size_t a, size_t b) {
+static size_t        ceiling_divide(size_t a, size_t b){
     size_t q =  a/b;
     return q + (a > q*b);
+}
+
+/**
+ * @brief Round Up.
+ *
+ * Round X to the next multiple of A.
+ *
+ * @param [in]  X  Value.
+ * @param [in]  A  Alignment. If 0, assume alignment of 1 byte (none).
+ * @return X, rounded up to next multiple of A.
+ */
+
+static size_t        round_up(size_t x, size_t a){
+    a = a<1 ? 1 : a;
+    return ceiling_divide(x, a) * a;
 }
 
 
@@ -403,6 +426,10 @@ int                  fip_pipe_cuda_alloc                     (fip_pipe_cuda_stat
     pipe->param.target_error          = 1e-2;
     pipe->param.target_alpha          = 10;
 
+    /* Initialize non-zero resources */
+    pipe->wrkspc.cufft.plan           = CUFFT_PLAN_NULL;
+
+    /* Publish pointer. */
     *pipe_ptr = pipe;
     return 0;
 }
@@ -536,7 +563,7 @@ void                 fip_pipe_cuda_clear                     (fip_pipe_cuda_stat
     }
 }
 
-static cudaError_t   fip_pipe_cuda_select_device             (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_device_select             (fip_pipe_cuda_state*     pipe){
     cudaError_t cudaError;
 
     if((cudaError = cudaSetDevice(pipe->device.ordinal))){
@@ -598,15 +625,41 @@ static cudaError_t   fip_pipe_cuda_select_device             (fip_pipe_cuda_stat
     return cudaSuccess;
 }
 
-static cudaError_t   fip_pipe_cuda_plan_mem                  (fip_pipe_cuda_state*     pipe){
+static size_t        fip_pipe_cuda_mem_plan_vis              (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.vis_bin       * pipe->param.num_baselines     * sizeof(cuComplex);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_coord            (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.vis_bin       * pipe->param.num_baselines * 2 * sizeof(float);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_transform        (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.transform_gpu * 3                         * 3 * sizeof(float);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_grid             (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.grid          * pipe->param.grid_size     *
+                                            pipe->param.grid_size     *     sizeof(cuComplex);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_image            (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.image         * pipe->param.image_size    *
+                                            pipe->param.image_size    *     sizeof(float);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_result           (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.result        * pipe->param.unit_num      *
+                                            pipe->param.unit_num      *     sizeof(float);
+}
+
+static size_t        fip_pipe_cuda_mem_plan_max              (fip_pipe_cuda_state*     pipe){
+    return pipe->ring.depth.image                                     *     sizeof(float);
+}
+
+static cudaError_t   fip_pipe_cuda_mem_plan                  (fip_pipe_cuda_state*     pipe){
     cudaError_t cudaError;
     size_t      memfree=0, memtotal=0, memest=0;
-
-    pipe->ring.depth.vis_bin       = 2;
-    pipe->ring.depth.transform_gpu = 8;
-    pipe->ring.depth.grid          = 3;
-    pipe->ring.depth.image         = 5;
-    pipe->ring.depth.result        = 2;
+    size_t      memvis, memcoord, memtrans, memgrid, memimage, memres, memmax;
 
     if((cudaError = cudaMemGetInfo(&memfree, &memtotal))){
         fprintf(stderr, "Cannot query free memory on selected device! %s (%d)\n",
@@ -615,16 +668,43 @@ static cudaError_t   fip_pipe_cuda_plan_mem                  (fip_pipe_cuda_stat
         return cudaError;
     }
 
-    memest = pipe->ring.depth.vis_bin       * pipe->param.num_baselines     * sizeof(cuComplex) +  /* Visibilities */
-             pipe->ring.depth.vis_bin       * pipe->param.num_baselines * 2 * sizeof(float)     +  /* Coordinates */
-             pipe->ring.depth.transform_gpu * 3                         * 3 * sizeof(float)     +  /* Transform */
-             pipe->ring.depth.grid          * pipe->param.grid_size     *
-                                              pipe->param.grid_size     *     sizeof(cuComplex) +  /* Grid */
-             pipe->ring.depth.image         * pipe->param.image_size    *
-                                              pipe->param.image_size    *     sizeof(float)     +  /* Image */
-             pipe->ring.depth.result        * pipe->param.unit_num      *
-                                              pipe->param.unit_num      *     sizeof(float)     +  /* Result */
-             pipe->ring.depth.image                                     *     sizeof(float);       /* Max */
+    if(pipe->param.single_image_mode){
+        pipe->ring.depth.vis_bin       = 1;
+        pipe->ring.depth.transform_gpu = 1;
+        pipe->ring.depth.grid          = 1;
+        pipe->ring.depth.image         = 1;
+        pipe->ring.depth.result        = 1;
+    }else{
+        pipe->ring.depth.vis_bin       = 2;
+        pipe->ring.depth.transform_gpu = 8;
+        pipe->ring.depth.grid          = 3;
+        pipe->ring.depth.image         = 5;
+        pipe->ring.depth.result        = 2;
+    }
+
+    memvis   = fip_pipe_cuda_mem_plan_vis      (pipe);
+    memcoord = fip_pipe_cuda_mem_plan_coord    (pipe);
+    memtrans = fip_pipe_cuda_mem_plan_transform(pipe);
+    memgrid  = fip_pipe_cuda_mem_plan_grid     (pipe);
+    memimage = fip_pipe_cuda_mem_plan_image    (pipe);
+    memres   = fip_pipe_cuda_mem_plan_result   (pipe);
+    memmax   = fip_pipe_cuda_mem_plan_max      (pipe);
+
+    if(pipe->param.single_image_mode){
+        memest = memvis   +  /* Visibilities */
+                 memcoord +  /* Coordinates */
+                 memtrans +  /* Transform */
+                 memgrid  +  /* Grid */
+                 memimage;   /* Image */
+    }else{
+        memest = memvis   +  /* Visibilities */
+                 memcoord +  /* Coordinates */
+                 memtrans +  /* Transform */
+                 memgrid  +  /* Grid */
+                 memimage +  /* Image */
+                 memres   +  /* Result */
+                 memmax;     /* Max */
+    }
 
     if(memest > memtotal){
         fprintf(stderr, "GPU %d (%s) too small!\n"
@@ -652,7 +732,7 @@ static cudaError_t   fip_pipe_cuda_plan_mem                  (fip_pipe_cuda_stat
     return cudaSuccess;
 }
 
-static cudaError_t   fip_pipe_cuda_plan_launch               (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_launch_plan               (fip_pipe_cuda_state*     pipe){
     /**
      * There are at least four typical CUDA kernel launch configurations:
      *
@@ -697,7 +777,71 @@ static cudaError_t   fip_pipe_cuda_plan_launch               (fip_pipe_cuda_stat
     return cudaSuccess;
 }
 
-static cudaError_t   fip_pipe_cuda_destroy_events            (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_stream_clear              (fip_pipe_cuda_state*     pipe){
+    pipe->stream.data_read     = NULL;
+    pipe->stream.copy_gpu      = NULL;
+    pipe->stream.gridding      = NULL;
+    pipe->stream.fft           = NULL;
+    pipe->stream.interpolation = NULL;
+    pipe->stream.tlisi         = NULL;
+    pipe->stream.copy_cpu      = NULL;
+    pipe->stream.data_write    = NULL;
+
+    return cudaSuccess;
+}
+
+static cudaError_t   fip_pipe_cuda_stream_destroy            (fip_pipe_cuda_state*     pipe){
+    cudaStreamDestroy(pipe->stream.data_read);
+    cudaStreamDestroy(pipe->stream.copy_gpu);
+    cudaStreamDestroy(pipe->stream.gridding);
+    cudaStreamDestroy(pipe->stream.fft);
+    cudaStreamDestroy(pipe->stream.interpolation);
+    cudaStreamDestroy(pipe->stream.tlisi);
+    cudaStreamDestroy(pipe->stream.copy_cpu);
+    cudaStreamDestroy(pipe->stream.data_write);
+
+    fip_pipe_cuda_stream_clear(pipe);
+
+    return cudaSuccess;
+}
+
+static cudaError_t   fip_pipe_cuda_stream_create             (fip_pipe_cuda_state*     pipe){
+    cudaError_t cudaError = cudaSuccess;
+
+    fip_pipe_cuda_stream_clear(pipe);
+
+    if(cudaStreamCreateWithFlags(&pipe->stream.data_read,     cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.copy_gpu,      cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.gridding,      cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.fft,           cudaStreamDefault)     || /* Internal ND bug? */
+       cudaStreamCreateWithFlags(&pipe->stream.interpolation, cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.tlisi,         cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.copy_cpu,      cudaStreamNonBlocking) ||
+       cudaStreamCreateWithFlags(&pipe->stream.data_write,    cudaStreamNonBlocking)){
+        cudaError = cudaGetLastError();
+        fprintf(stderr, "Cannot create CUDA stream on selected device! %s (%d)\n",
+                        cudaGetErrorString(cudaError),
+                        (int)cudaError);
+        fip_pipe_cuda_stream_destroy(pipe);
+    }
+
+    return cudaError;
+}
+
+static cudaError_t   fip_pipe_cuda_stream_sync               (fip_pipe_cuda_state*     pipe){
+    cudaStreamSynchronize(pipe->stream.data_read);
+    cudaStreamSynchronize(pipe->stream.copy_gpu);
+    cudaStreamSynchronize(pipe->stream.gridding);
+    cudaStreamSynchronize(pipe->stream.fft);
+    cudaStreamSynchronize(pipe->stream.interpolation);
+    cudaStreamSynchronize(pipe->stream.tlisi);
+    cudaStreamSynchronize(pipe->stream.copy_cpu);
+    cudaStreamSynchronize(pipe->stream.data_write);
+
+    return cudaSuccess;
+}
+
+static cudaError_t   fip_pipe_cuda_event_destroy             (fip_pipe_cuda_state*     pipe){
     size_t t, i;
 
     cudaEventDestroy(pipe->events.pipestart);
@@ -747,7 +891,7 @@ static cudaError_t   fip_pipe_cuda_destroy_events            (fip_pipe_cuda_stat
     return cudaSuccess;
 }
 
-static cudaError_t   fip_pipe_cuda_create_events             (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_event_create              (fip_pipe_cuda_state*     pipe){
     size_t t, i;
 
     pipe->events.ring.vis_pinned    = calloc(pipe->ring.depth.vis_bin,       sizeof(cudaEvent_t));
@@ -945,9 +1089,7 @@ static cudaError_t   fip_pipe_cuda_unlock                    (fip_pipe_cuda_stat
     }
 }
 
-static cudaError_t   fip_pipe_cuda_plan_npp                  (fip_pipe_cuda_state*     pipe,
-                                                              NppiSize*                npp_image_size,
-                                                              NppStreamContext*        npp_ctx){
+static cudaError_t   fip_pipe_cuda_npp_plan                  (fip_pipe_cuda_state*     pipe){
     /**
      * CUDA 12.4+ (NPP 12.2.5.2+) changed the data type for workspace sizes
      * from int to size_t.
@@ -965,25 +1107,36 @@ static cudaError_t   fip_pipe_cuda_plan_npp                  (fip_pipe_cuda_stat
     int    maxsz = 0;
 #endif
 
-    npp_image_size->height = (int)pipe->param.image_size;
-    npp_image_size->width  = (int)pipe->param.image_size;
-    memset(npp_ctx, 0, sizeof(*npp_ctx));
-    npp_ctx->nCudaDeviceId                      = pipe->device.ordinal;
-    npp_ctx->nMultiProcessorCount               = pipe->device.props.multiProcessorCount;
-    npp_ctx->nMaxThreadsPerMultiProcessor       = pipe->device.props.maxThreadsPerMultiProcessor;
-    npp_ctx->nMaxThreadsPerBlock                = pipe->device.props.maxThreadsPerBlock;
-    npp_ctx->nSharedMemPerBlock                 = pipe->device.props.sharedMemPerBlock;
-    npp_ctx->nCudaDevAttrComputeCapabilityMajor = pipe->device.props.major;
-    npp_ctx->nCudaDevAttrComputeCapabilityMinor = pipe->device.props.minor;
-    npp_ctx->hStream                            = pipe->stream.interpolation;
-    cudaStreamGetFlags(npp_ctx->hStream, &npp_ctx->nStreamFlags);
-    nppiMaxGetBufferHostSize_32f_C1R_Ctx(*npp_image_size, &maxsz, *npp_ctx);
+    pipe->wrkspc.npp.image_size.height = (int)pipe->param.image_size;
+    pipe->wrkspc.npp.image_size.width  = (int)pipe->param.image_size;
+    memset(&pipe->wrkspc.npp.ctx, 0, sizeof(pipe->wrkspc.npp.ctx));
+    pipe->wrkspc.npp.ctx.nCudaDeviceId                      = pipe->device.ordinal;
+    pipe->wrkspc.npp.ctx.nMultiProcessorCount               = pipe->device.props.multiProcessorCount;
+    pipe->wrkspc.npp.ctx.nMaxThreadsPerMultiProcessor       = pipe->device.props.maxThreadsPerMultiProcessor;
+    pipe->wrkspc.npp.ctx.nMaxThreadsPerBlock                = pipe->device.props.maxThreadsPerBlock;
+    pipe->wrkspc.npp.ctx.nSharedMemPerBlock                 = pipe->device.props.sharedMemPerBlock;
+    pipe->wrkspc.npp.ctx.nCudaDevAttrComputeCapabilityMajor = pipe->device.props.major;
+    pipe->wrkspc.npp.ctx.nCudaDevAttrComputeCapabilityMinor = pipe->device.props.minor;
+    pipe->wrkspc.npp.ctx.hStream                            = pipe->stream.interpolation;
+    cudaStreamGetFlags(pipe->wrkspc.npp.ctx.hStream, &pipe->wrkspc.npp.ctx.nStreamFlags);
+    nppiMaxGetBufferHostSize_32f_C1R_Ctx(pipe->wrkspc.npp.image_size, &maxsz,
+                                         pipe->wrkspc.npp.ctx);
     pipe->wrkspc.npp.sz = (size_t)maxsz;
     return cudaSuccess;
 }
 
-static cufftResult   fip_pipe_cuda_plan_fft                  (fip_pipe_cuda_state*     pipe,
-                                                              cufftHandle*             plan){
+static cufftResult   fip_pipe_cuda_fft_destroy               (fip_pipe_cuda_state*     pipe){
+    cufftResult ret = CUFFT_SUCCESS;
+
+    if(pipe->wrkspc.cufft.plan != CUFFT_PLAN_NULL){
+        cufftDestroy(pipe->wrkspc.cufft.plan);
+        pipe->wrkspc.cufft.plan = CUFFT_PLAN_NULL;
+    }
+
+    return ret;
+}
+
+static cufftResult   fip_pipe_cuda_fft_plan                  (fip_pipe_cuda_state*     pipe){
     cufftResult cufftError;
 
     /**
@@ -1021,26 +1174,28 @@ static cufftResult   fip_pipe_cuda_plan_fft                  (fip_pipe_cuda_stat
     int strides[2] = {0,
                       (int)pipe->ring.stride.grid};
 
-    if((cufftError = cufftCreate(plan))){
+    if((cufftError = cufftCreate(&pipe->wrkspc.cufft.plan))){
         fprintf(stderr, "Cannot create cuFFT plan! (%d)\n", (int)cufftError);
         return cufftError;
     }
-    if((cufftError = cufftSetStream(*plan, pipe->stream.fft))){
+    if((cufftError = cufftSetStream(pipe->wrkspc.cufft.plan, pipe->stream.fft))){
         fprintf(stderr, "Cannot assign stream to cuFFT plan! (%d)\n", (int)cufftError);
+        fip_pipe_cuda_fft_destroy(pipe);
         return cufftError;
     }
-    if((cufftError = cufftPlanMany(plan, 2, n,
+    if((cufftError = cufftPlanMany(&pipe->wrkspc.cufft.plan, 2, n,
                                    strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
                                    strides, 1, pipe->ring.stride.grid*pipe->param.grid_size,
                                    CUFFT_C2C, 1))){
         fprintf(stderr, "Cannot make cuFFT plan for grid of size %zu (%d)\n",
                         pipe->param.grid_size, (int)cufftError);
+        fip_pipe_cuda_fft_destroy(pipe);
         return cufftError;
     }
     return CUFFT_SUCCESS;
 }
 
-static void          fip_pipe_cuda_dump_timings              (fip_pipe_cuda_state*     pipe){
+static void          fip_pipe_cuda_timings_dump              (fip_pipe_cuda_state*     pipe){
     float  milliseconds=0, ttfo=0, fote=0, pipetime=0;
     double latency         = 0;
     double data_read_wait  = 0, data_read  = 0;
@@ -1190,55 +1345,75 @@ static void          fip_pipe_cuda_dump_timings              (fip_pipe_cuda_stat
     printf("TOTAL:                        %31.6f ms\n", (double)pipetime);
 }
 
-static cudaError_t   fip_pipe_cuda_free_mem                  (fip_pipe_cuda_state*     pipe){
+static cudaError_t   fip_pipe_cuda_mem_free                  (fip_pipe_cuda_state*     pipe){
     cudaFree    (pipe->ring.vis_bin_gpu);
     cudaFree    (pipe->ring.transform_gpu);
     cudaFree    (pipe->ring.grid_gpu);
     cudaFree    (pipe->ring.image_gpu);
     cudaFree    (pipe->ring.result_gpu);
 
+    /**
+     * The following four allocations are packed into one for efficiency purposes.
+     *
+     *   - pipe->wrkspc.npp.ptr
+     *   - pipe->wrkspc.cufft.ptr
+     *   - pipe->wrkspc.conv_corr_kernel
+     *   - pipe->ring.max_gpu
+     *
+     * Our allocation arbitrarily places the NPP workspace at offset zero, so just
+     * as arbitrarily this is the pointer that must be freed among them (and no other).
+     */
+
     cudaFree    (pipe->wrkspc.npp.ptr);
-    cudaFree    (pipe->wrkspc.cufft.ptr);
-    cudaFree    (pipe->wrkspc.conv_corr_kernel);
-    cudaFree    (pipe->ring.max_gpu);
 
     cudaFreeHost(pipe->ring.vis_bin_pinned);
     cudaFreeHost(pipe->ring.transform_pinned);
-    cudaFreeHost(pipe->ring.result_pinned);
+    if(!pipe->param.single_image_mode){
+        cudaFreeHost(pipe->ring.result_pinned);
+    }else{
+        free        (pipe->ring.result_pinned);
+    }
+
+    /* Clear pointers */
+    pipe->ring.vis_bin_gpu        = NULL;
+    pipe->ring.transform_gpu      = NULL;
+    pipe->ring.grid_gpu           = NULL;
+    pipe->ring.image_gpu          = NULL;
+    pipe->ring.result_gpu         = NULL;
+    pipe->ring.max_gpu            = NULL;
+    pipe->wrkspc.npp.ptr          = NULL;
+    pipe->wrkspc.cufft.ptr        = NULL;
+    pipe->wrkspc.conv_corr_kernel = NULL;
+    pipe->ring.vis_bin_pinned     = NULL;
+    pipe->ring.transform_pinned   = NULL;
+    pipe->ring.result_pinned      = NULL;
 
     return cudaSuccess;
 }
 
-static cudaError_t   fip_pipe_cuda_alloc_mem                 (fip_pipe_cuda_state*     pipe){
-    cudaError_t cudaError;
+static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_pinned  (fip_pipe_cuda_state*     pipe){
+    return cudaMallocHost(&pipe->ring.vis_bin_pinned,
+                           pipe->param.num_baselines *
+                           pipe->ring.depth.vis_bin  * (2+2) * sizeof(float));
+}
 
-    size_t num_baselines       = pipe->param.num_baselines;
-    size_t grid_size           = pipe->param.grid_size;
-    size_t image_size          = pipe->param.image_size;
-    size_t unit_num            = pipe->param.unit_num;
+static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_gpu     (fip_pipe_cuda_state*     pipe){
+    cudaError_t ret;
+    pipe->ring.stride.vis_bin = 0;
+    ret = cudaMallocPitch(&pipe->ring.vis_bin_gpu,
+                          &pipe->ring.stride.vis_bin,
+                          pipe->param.num_baselines * sizeof(float),
+                          pipe->ring.depth.vis_bin  * (2+2));
+    pipe->ring.stride.vis_bin /= sizeof(float);
+    return ret;
+}
 
-    cudaMallocPitch(&pipe->ring.vis_bin_gpu,
-                    &pipe->ring.stride.vis_bin,
-                    num_baselines * sizeof(float),
-                    pipe->ring.depth.vis_bin * (2+2));
-    cudaMallocPitch(&pipe->ring.grid_gpu,
-                    &pipe->ring.stride.grid,
-                    grid_size     * sizeof(cuComplex),
-                    pipe->ring.depth.grid    * grid_size);
-    cudaMallocPitch(&pipe->ring.image_gpu,
-                    &pipe->ring.stride.image,
-                    image_size    * sizeof(float),
-                    pipe->ring.depth.image   * image_size);
-    cudaMallocPitch(&pipe->ring.result_gpu,
-                    &pipe->ring.stride.result,
-                    unit_num      * sizeof(float),
-                    pipe->ring.depth.result  * unit_num);
+static cudaError_t   fip_pipe_cuda_mem_alloc_transform_pinned(fip_pipe_cuda_state*     pipe){
+    return cudaMallocHost(&pipe->ring.transform_pinned,
+                           pipe->ring.depth.vis_bin * 3*3*sizeof(float));
+}
 
-    pipe->ring.stride.vis_bin        /= sizeof(float);
-    pipe->ring.stride.grid           /= sizeof(cuComplex);
-    pipe->ring.stride.image          /= sizeof(float);
-    pipe->ring.stride.result         /= sizeof(float);
-
+static cudaError_t   fip_pipe_cuda_mem_alloc_transform_gpu   (fip_pipe_cuda_state*     pipe){
     /**
      * We do things a bit differently for transform_gpu, given that it is
      * a fairly small, 3x3 matrix. We decide on the stride first (for
@@ -1247,25 +1422,121 @@ static cudaError_t   fip_pipe_cuda_alloc_mem                 (fip_pipe_cuda_stat
      */
 
     pipe->ring.stride.transform_gpu = 16;
-    cudaMalloc     (&pipe->ring.transform_gpu,
-                     pipe->ring.depth.transform_gpu  *
-                     pipe->ring.stride.transform_gpu * sizeof(float));
+    return cudaMalloc(&pipe->ring.transform_gpu,
+                       pipe->ring.depth.transform_gpu  *
+                       pipe->ring.stride.transform_gpu * sizeof(float));
+}
 
-    cudaMalloc     (&pipe->wrkspc.npp.ptr,              pipe->wrkspc.npp.sz);
-    cudaMalloc     (&pipe->wrkspc.cufft.ptr,            pipe->wrkspc.cufft.sz);
-    cudaMalloc     (&pipe->wrkspc.conv_corr_kernel,     (image_size/2+1)                                 * sizeof(float));
-    cudaMalloc     (&pipe->ring.max_gpu,                pipe->ring.depth.image                           * sizeof(float));
+static cudaError_t   fip_pipe_cuda_mem_alloc_grid_gpu        (fip_pipe_cuda_state*     pipe){
+    cudaError_t ret;
+    pipe->ring.stride.grid = 0;
+    ret = cudaMallocPitch(&pipe->ring.grid_gpu,
+                          &pipe->ring.stride.grid,
+                           pipe->param.grid_size * sizeof(cuComplex),
+                           pipe->param.grid_size * pipe->ring.depth.grid);
+    pipe->ring.stride.grid /= sizeof(cuComplex);
+    return ret;
+}
 
-    cudaMallocHost (&pipe->ring.vis_bin_pinned,         pipe->ring.depth.vis_bin * num_baselines * (2+2) * sizeof(float));
-    cudaMallocHost (&pipe->ring.transform_pinned,       pipe->ring.depth.vis_bin *        3  *         3 * sizeof(float));
-    cudaMallocHost (&pipe->ring.result_pinned,          pipe->ring.depth.result  * unit_num  *  unit_num * sizeof(float));
+static cudaError_t   fip_pipe_cuda_mem_alloc_image_gpu       (fip_pipe_cuda_state*     pipe){
+    cudaError_t ret;
+    pipe->ring.stride.image = 0;
+    ret = cudaMallocPitch(&pipe->ring.image_gpu,
+                          &pipe->ring.stride.image,
+                           pipe->param.image_size * sizeof(float),
+                           pipe->param.image_size * pipe->ring.depth.image);
+    pipe->ring.stride.image /= sizeof(float);
+    return ret;
+}
 
-    if((cudaError = cudaGetLastError())){
+static cudaError_t   fip_pipe_cuda_mem_alloc_result_gpu      (fip_pipe_cuda_state*     pipe){
+    cudaError_t ret;
+
+    pipe->ring.stride.result = 0;
+    if(pipe->param.single_image_mode){
+        pipe->ring.result_gpu = NULL;
+        ret = cudaSuccess;
+    }else{
+        ret = cudaMallocPitch(&pipe->ring.result_gpu,
+                              &pipe->ring.stride.result,
+                               pipe->param.unit_num * sizeof(float),
+                               pipe->param.unit_num * pipe->ring.depth.result);
+    }
+
+    pipe->ring.stride.result /= sizeof(float);
+    return ret;
+}
+
+static cudaError_t   fip_pipe_cuda_mem_alloc_result_pinned   (fip_pipe_cuda_state*     pipe){
+    if(pipe->param.single_image_mode){
+        pipe->ring.result_pinned = malloc(pipe->ring.depth.result *
+                                          pipe->param.image_size  *
+                                          pipe->param.image_size  * sizeof(float));
+        return pipe->ring.result_pinned ? cudaSuccess : cudaErrorMemoryAllocation;
+    }else{
+        return cudaMallocHost(&pipe->ring.result_pinned,
+                               pipe->ring.depth.result *
+                               pipe->param.unit_num    *
+                               pipe->param.unit_num    * sizeof(float));
+    }
+}
+
+static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_state*     pipe){
+    cudaError_t cudaError;
+    void*       ptr  = NULL;
+
+    size_t A         = pipe->device.props.texturePitchAlignment;
+
+    size_t sz_npp    = round_up(pipe->wrkspc.npp.sz,                          A);
+    size_t sz_cufft  = round_up(pipe->wrkspc.cufft.sz,                        A);
+    size_t sz_kernel = round_up((pipe->param.image_size/2+1) * sizeof(float), A);
+    size_t sz_maxall = round_up(pipe->ring.depth.image       * sizeof(float), 1);
+
+    if(pipe->param.single_image_mode){
+        sz_npp    = 0;
+        sz_maxall = 0;
+    }
+
+    size_t O          = 0;
+
+    size_t off_npp    = O; O += sz_npp;
+    size_t off_cufft  = O; O += sz_cufft;
+    size_t off_kernel = O; O += sz_kernel;
+    size_t off_maxall = O; O += sz_maxall;
+
+    cudaError = cudaMalloc(&ptr, O);
+    if(cudaError != cudaSuccess){
+        pipe->wrkspc.npp.ptr           = NULL;
+        pipe->wrkspc.cufft.ptr         = NULL;
+        pipe->wrkspc.conv_corr_kernel  = NULL;
+        pipe->ring.max_gpu             = NULL;
+    }else{
+        pipe->wrkspc.npp.ptr           = (void*)((char*)ptr + off_npp);
+        pipe->wrkspc.cufft.ptr         = (void*)((char*)ptr + off_cufft);
+        pipe->wrkspc.conv_corr_kernel  = (void*)((char*)ptr + off_kernel);
+        pipe->ring.max_gpu             = (void*)((char*)ptr + off_maxall);
+    }
+    return cudaError;
+}
+
+static cudaError_t   fip_pipe_cuda_mem_alloc                 (fip_pipe_cuda_state*     pipe){
+    cudaError_t cudaError = cudaSuccess;
+
+    if(fip_pipe_cuda_mem_alloc_vis_bin_pinned  (pipe) ||
+       fip_pipe_cuda_mem_alloc_vis_bin_gpu     (pipe) ||
+       fip_pipe_cuda_mem_alloc_transform_pinned(pipe) ||
+       fip_pipe_cuda_mem_alloc_transform_gpu   (pipe) ||
+       fip_pipe_cuda_mem_alloc_grid_gpu        (pipe) ||
+       fip_pipe_cuda_mem_alloc_image_gpu       (pipe) ||
+       fip_pipe_cuda_mem_alloc_result_gpu      (pipe) ||
+       fip_pipe_cuda_mem_alloc_result_pinned   (pipe) ||
+       fip_pipe_cuda_mem_alloc_misc_gpu        (pipe)){
+        cudaError = cudaGetLastError();
         fprintf(stderr, "ERROR! Failed to allocate memmory.\n"
                         "CUDA error code: %d; string: %s;\n",
                         (int)cudaError,
                         cudaGetErrorString(cudaError));
-        fip_pipe_cuda_free_mem(pipe);
+        fip_pipe_cuda_mem_free(pipe);
     }
 
     return cudaError;
@@ -1334,7 +1605,11 @@ static float*        fip_pipe_cuda_calc_ring_result_gpu      (fip_pipe_cuda_stat
 
 static float*        fip_pipe_cuda_calc_ring_result_pinned   (fip_pipe_cuda_state*     pipe, size_t i){
     i %= pipe->ring.depth.result;
-    return (float*)pipe->ring.result_pinned +
+    return pipe->param.single_image_mode ?
+           (float*)pipe->ring.result_pinned +
+                   pipe->param.image_size   *
+                   pipe->param.image_size   * i :
+           (float*)pipe->ring.result_pinned +
                    pipe->param.unit_num     *
                    pipe->param.unit_num     * i;
 }
@@ -1367,14 +1642,17 @@ static void          fip_pipe_cuda_stage_data_read           (void* const p){
 }
 
 static void          fip_pipe_cuda_stage_data_write          (void* const p){
-    fipe_pipe_cuda_callback_state* state = (fipe_pipe_cuda_callback_state*)p;
-    fip_pipe_cuda_state*           pipe  = state->pipe;
-    size_t                         i     = state->output_iter;
+    fipe_pipe_cuda_callback_state* state    = (fipe_pipe_cuda_callback_state*)p;
+    fip_pipe_cuda_state*           pipe     = state->pipe;
+    size_t                         i        = state->output_iter;
+    size_t                         u        = pipe->param.single_image_mode ?
+                                              pipe->param.image_size        :
+                                              pipe->param.unit_num;
 
     state->output_cb(state->userdata0,
                      state->userdata1,
                      fip_pipe_cuda_calc_ring_result_pinned   (pipe, i),
-                     pipe->param.unit_num,
+                     u,
                      i);
 
     state->output_iter++;
@@ -1387,18 +1665,10 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                                               void*                    userdata1,
                                                               const size_t             snap_start,
                                                               const size_t             snap_end){
-    const float      conv_corr_norm_factor = 2.4937047051153827;
-    const float      C                     = 1e-6;
-    const float      inv_num_baselines     = 1.0f/pipe->param.num_baselines;
-
-    cudaError_t      cudaError;
-
-    cufftHandle      cufft_plan;
-
-    NppStreamContext npp_ctx;
-    NppiSize         npp_image_size;
-
-    size_t           i;
+    size_t      i;
+    const float conv_corr_norm_factor = 2.4937047051153827;
+    const float C                     = 1e-6;
+    const float inv_num_baselines     = 1.0f/pipe->param.num_baselines;
 
     fipe_pipe_cuda_callback_state pipe_state = {
         pipe,
@@ -1407,7 +1677,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
         callback_input,
         callback_output,
         snap_start,
-        snap_start+2,
+        pipe->param.single_image_mode ? snap_start : snap_start+2,
     };
 
 
@@ -1417,40 +1687,23 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
      * Plan CUDA kernel launch parameters.
      */
 
-    if(fip_pipe_cuda_select_device(pipe))
+    if(fip_pipe_cuda_device_select(pipe))
         return -1;
-    if(fip_pipe_cuda_plan_mem(pipe))
+    if(fip_pipe_cuda_mem_plan(pipe))
         return -1;
-    if(fip_pipe_cuda_plan_launch(pipe))
+    if(fip_pipe_cuda_launch_plan(pipe))
         return -1;
 
 
     /**
-     * CUDA Stream creation
-     */
-
-    if((cudaError = cudaStreamCreateWithFlags(&pipe->stream.data_read,     cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.copy_gpu,      cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.gridding,      cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.fft,           cudaStreamDefault))     || /* Internal ND bug? */
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.interpolation, cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.tlisi,         cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.copy_cpu,      cudaStreamNonBlocking)) ||
-       (cudaError = cudaStreamCreateWithFlags(&pipe->stream.data_write,    cudaStreamNonBlocking))){
-        fprintf(stderr, "Cannot create CUDA stream on selected device! %s (%d)\n",
-                        cudaGetErrorString(cudaError),
-                        (int)cudaError);
-        return -1;
-    }
-
-
-    /**
-     * CUDA Event creation
+     * CUDA Stream & Event creation
      *
      * Also initiate detailed timing here.
      */
 
-    if(fip_pipe_cuda_create_events(pipe))
+    if(fip_pipe_cuda_stream_create(pipe))
+        return -1;
+    if(fip_pipe_cuda_event_create(pipe))
         return -1;
     if(fip_pipe_cuda_record(pipe, 0, PIPE_START, 0, 0))
         return -1;
@@ -1460,7 +1713,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
      * NPP Context initialization
      */
 
-    if(fip_pipe_cuda_plan_npp(pipe, &npp_image_size, &npp_ctx))
+    if(fip_pipe_cuda_npp_plan(pipe))
         return -1;
 
 
@@ -1468,7 +1721,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
      * Ring Buffer and Miscellaneous memory allocations and initializations.
      */
 
-    if(fip_pipe_cuda_alloc_mem(pipe))
+    if(fip_pipe_cuda_mem_alloc(pipe))
         return -1;
 
 
@@ -1476,7 +1729,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
      * cuFFT Plan creation
      */
 
-    if(fip_pipe_cuda_plan_fft(pipe, &cufft_plan))
+    if(fip_pipe_cuda_fft_plan(pipe))
         return -1;
 
 
@@ -1557,7 +1810,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
         /* Stream fft */
         fip_pipe_cuda_await     (pipe, i, ITER_FFT_PREP,         pipe->stream.fft, 0);
         fip_pipe_cuda_record    (pipe, i, ITER_FFT_READY,        pipe->stream.fft, 0);
-        cufftExecC2C            (cufft_plan,
+        cufftExecC2C            (pipe->wrkspc.cufft.plan,
                                  fip_pipe_cuda_calc_ring_grid_gpu        (pipe, i),
                                  fip_pipe_cuda_calc_ring_grid_gpu        (pipe, i),
                                  CUFFT_INVERSE);
@@ -1588,13 +1841,50 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                  inv_num_baselines);
         fip_pipe_cuda_unlock    (pipe, i, RING_XFORM_GPU,        pipe->stream.interpolation, 0);
         fip_pipe_cuda_unlock    (pipe, i, RING_GRID_GPU,         pipe->stream.interpolation, 0);
-        nppiMax_32f_C1R_Ctx     (fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+        if(!pipe->param.single_image_mode){
+            nppiMax_32f_C1R_Ctx (fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
                                  pipe->ring.stride.image * sizeof(float),
-                                 npp_image_size,
+                                 pipe->wrkspc.npp.image_size,
                                  (Npp8u*)pipe->wrkspc.npp.ptr,
                                  fip_pipe_cuda_calc_ring_max_gpu         (pipe, i),
-                                 npp_ctx);
+                                 pipe->wrkspc.npp.ctx);
+        }
         fip_pipe_cuda_record    (pipe, i, ITER_INTERP_DONE,      pipe->stream.interpolation, 0);
+
+
+        /**
+         * Single-Image Mode [UGLY HACK].
+         *
+         * If we are running in single-image mode, we are copying out one image
+         * rather than a tLISI cube, anb breaking out at the first iteration.
+         * So use a simplified exit strategy that puts everything left on the
+         * "interpolation" stream, and break out.
+         */
+
+        if(pipe->param.single_image_mode){
+            fip_pipe_cuda_lock  (pipe, i, RING_RESULT_PIN,       pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, ITER_COPY_CPU_READY,   pipe->stream.interpolation, 0);
+            cudaMemcpy2DAsync   (fip_pipe_cuda_calc_ring_result_pinned   (pipe, i),
+                                 pipe->param.image_size   * sizeof(float),
+                                 fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+                                 pipe->ring.stride.image  * sizeof(float),
+                                 pipe->param.image_size   * sizeof(float),
+                                 pipe->param.image_size,
+                                 cudaMemcpyDeviceToHost,
+                                 pipe->stream.interpolation);
+            fip_pipe_cuda_unlock(pipe, i, RING_IMAGE_GPU,        pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, ITER_COPY_CPU_DONE,    pipe->stream.interpolation, 0);
+
+            fip_pipe_cuda_await (pipe, i, ITER_DATA_WRITE_PREP,  pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, ITER_DATA_WRITE_READY, pipe->stream.interpolation, 0);
+            cudaStreamSynchronize(pipe->stream.interpolation);
+            fip_pipe_cuda_stage_data_write(&pipe_state);
+            fip_pipe_cuda_unlock(pipe, i, RING_RESULT_PIN,       pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, ITER_DATA_WRITE_DONE,  pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, ITER_END,              pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record(pipe, i, PIPE_1STOUT,           pipe->stream.interpolation, 0);
+            break;
+        }
 
 
         /**
@@ -1664,33 +1954,14 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
         if(i == snap_start+2)
             fip_pipe_cuda_record(pipe, i, PIPE_1STOUT,           pipe->stream.data_write, 0);
     }
-    fip_pipe_cuda_record (pipe, 0, LOOP_END, pipe->stream.data_write, 0);
-
-    cudaStreamSynchronize(pipe->stream.data_read);
-    cudaStreamSynchronize(pipe->stream.copy_gpu);
-    cudaStreamSynchronize(pipe->stream.gridding);
-    cudaStreamSynchronize(pipe->stream.fft);
-    cudaStreamSynchronize(pipe->stream.interpolation);
-    cudaStreamSynchronize(pipe->stream.tlisi);
-    cudaStreamSynchronize(pipe->stream.copy_cpu);
-    cudaStreamSynchronize(pipe->stream.data_write);
-
-    cufftDestroy(cufft_plan);
-
-    cudaStreamDestroy(pipe->stream.data_read);
-    cudaStreamDestroy(pipe->stream.copy_gpu);
-    cudaStreamDestroy(pipe->stream.gridding);
-    cudaStreamDestroy(pipe->stream.fft);
-    cudaStreamDestroy(pipe->stream.interpolation);
-    cudaStreamDestroy(pipe->stream.tlisi);
-    cudaStreamDestroy(pipe->stream.copy_cpu);
-    cudaStreamDestroy(pipe->stream.data_write);
-
-    fip_pipe_cuda_free_mem      (pipe);
+    fip_pipe_cuda_record        (pipe, 0, LOOP_END, pipe->stream.data_write, 0);
+    fip_pipe_cuda_stream_sync   (pipe);
+    fip_pipe_cuda_fft_destroy   (pipe);
+    fip_pipe_cuda_stream_destroy(pipe);
+    fip_pipe_cuda_mem_free      (pipe);
     fip_pipe_cuda_record        (pipe, 0, PIPE_END, 0, 0);
-    cudaEventSynchronize        (pipe->events.pipeend);
-    fip_pipe_cuda_dump_timings  (pipe);
-    fip_pipe_cuda_destroy_events(pipe);
-
+    fip_pipe_cuda_sync          (pipe, 0, PIPE_END);
+    fip_pipe_cuda_timings_dump  (pipe);
+    fip_pipe_cuda_event_destroy (pipe);
     return 0;
 }
