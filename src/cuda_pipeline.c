@@ -634,7 +634,8 @@ static size_t        fip_pipe_cuda_mem_plan_coord            (fip_pipe_cuda_stat
 }
 
 static size_t        fip_pipe_cuda_mem_plan_transform        (fip_pipe_cuda_state*     pipe){
-    return pipe->ring.depth.transform_gpu * 3                         * 3 * sizeof(float);
+    /* Deliberately strided 16 floats in memory to align on 128B and avoid false sharing. */
+    return pipe->ring.depth.transform_gpu *                            16 * sizeof(float);
 }
 
 static size_t        fip_pipe_cuda_mem_plan_grid             (fip_pipe_cuda_state*     pipe){
@@ -1347,17 +1348,17 @@ static void          fip_pipe_cuda_timings_dump              (fip_pipe_cuda_stat
 
 static cudaError_t   fip_pipe_cuda_mem_free                  (fip_pipe_cuda_state*     pipe){
     cudaFree    (pipe->ring.vis_bin_gpu);
-    cudaFree    (pipe->ring.transform_gpu);
     cudaFree    (pipe->ring.grid_gpu);
     cudaFree    (pipe->ring.image_gpu);
     cudaFree    (pipe->ring.result_gpu);
 
     /**
-     * The following four allocations are packed into one for efficiency purposes.
+     * The following five allocations are packed into one for efficiency purposes.
      *
      *   - pipe->wrkspc.npp.ptr
      *   - pipe->wrkspc.cufft.ptr
      *   - pipe->wrkspc.conv_corr_kernel
+     *   - pipe->ring.transform_gpu
      *   - pipe->ring.max_gpu
      *
      * Our allocation arbitrarily places the NPP workspace at offset zero, so just
@@ -1411,20 +1412,6 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_gpu     (fip_pipe_cuda_stat
 static cudaError_t   fip_pipe_cuda_mem_alloc_transform_pinned(fip_pipe_cuda_state*     pipe){
     return cudaMallocHost(&pipe->ring.transform_pinned,
                            pipe->ring.depth.vis_bin * 3*3*sizeof(float));
-}
-
-static cudaError_t   fip_pipe_cuda_mem_alloc_transform_gpu   (fip_pipe_cuda_state*     pipe){
-    /**
-     * We do things a bit differently for transform_gpu, given that it is
-     * a fairly small, 3x3 matrix. We decide on the stride first (for
-     * efficiency, round this up to the next natural power of 2 (16), and
-     * allocate the requisite multiple of that memory using cudaMalloc().
-     */
-
-    pipe->ring.stride.transform_gpu = 16;
-    return cudaMalloc(&pipe->ring.transform_gpu,
-                       pipe->ring.depth.transform_gpu  *
-                       pipe->ring.stride.transform_gpu * sizeof(float));
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_grid_gpu        (fip_pipe_cuda_state*     pipe){
@@ -1483,37 +1470,51 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_result_pinned   (fip_pipe_cuda_stat
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_state*     pipe){
     cudaError_t cudaError;
-    void*       ptr  = NULL;
+    void*  ptr = NULL;
+    size_t A   = pipe->device.props.texturePitchAlignment;
 
-    size_t A         = pipe->device.props.texturePitchAlignment;
 
-    size_t sz_npp    = round_up(pipe->wrkspc.npp.sz,                          A);
-    size_t sz_cufft  = round_up(pipe->wrkspc.cufft.sz,                        A);
-    size_t sz_kernel = round_up((pipe->param.image_size/2+1) * sizeof(float), A);
-    size_t sz_maxall = round_up(pipe->ring.depth.image       * sizeof(float), 1);
+    /**
+     * We do things a bit differently for transform_gpu, given that it is
+     * a fairly small, 3x3 matrix. We decide on the stride first (for
+     * efficiency, round this up to the next natural power of 2 (16), and
+     * multiply that by the ring depth.
+     */
+
+    pipe->ring.stride.transform_gpu = 16;
+
+
+    size_t sz_npp       = round_up(pipe->wrkspc.npp.sz,                             A);
+    size_t sz_cufft     = round_up(pipe->wrkspc.cufft.sz,                           A);
+    size_t sz_kernel    = round_up((pipe->param.image_size/2+1)    * sizeof(float), A);
+    size_t sz_transform = round_up(pipe->ring.depth.transform_gpu  *
+                                   pipe->ring.stride.transform_gpu * sizeof(float), A);
+    size_t sz_maxall    = round_up(pipe->ring.depth.image          * sizeof(float), 1);
 
     if(pipe->param.single_image_mode){
         sz_npp    = 0;
         sz_maxall = 0;
     }
 
-    size_t O          = 0;
-
-    size_t off_npp    = O; O += sz_npp;
-    size_t off_cufft  = O; O += sz_cufft;
-    size_t off_kernel = O; O += sz_kernel;
-    size_t off_maxall = O; O += sz_maxall;
+    size_t O = 0;
+    size_t off_npp       = O; O += sz_npp;
+    size_t off_cufft     = O; O += sz_cufft;
+    size_t off_kernel    = O; O += sz_kernel;
+    size_t off_transform = O; O += sz_transform;
+    size_t off_maxall    = O; O += sz_maxall;
 
     cudaError = cudaMalloc(&ptr, O);
     if(cudaError != cudaSuccess){
         pipe->wrkspc.npp.ptr           = NULL;
         pipe->wrkspc.cufft.ptr         = NULL;
         pipe->wrkspc.conv_corr_kernel  = NULL;
+        pipe->ring.transform_gpu       = NULL;
         pipe->ring.max_gpu             = NULL;
     }else{
         pipe->wrkspc.npp.ptr           = (void*)((char*)ptr + off_npp);
         pipe->wrkspc.cufft.ptr         = (void*)((char*)ptr + off_cufft);
         pipe->wrkspc.conv_corr_kernel  = (void*)((char*)ptr + off_kernel);
+        pipe->ring.transform_gpu       = (void*)((char*)ptr + off_transform);
         pipe->ring.max_gpu             = (void*)((char*)ptr + off_maxall);
     }
     return cudaError;
@@ -1525,7 +1526,6 @@ static cudaError_t   fip_pipe_cuda_mem_alloc                 (fip_pipe_cuda_stat
     if(fip_pipe_cuda_mem_alloc_vis_bin_pinned  (pipe) ||
        fip_pipe_cuda_mem_alloc_vis_bin_gpu     (pipe) ||
        fip_pipe_cuda_mem_alloc_transform_pinned(pipe) ||
-       fip_pipe_cuda_mem_alloc_transform_gpu   (pipe) ||
        fip_pipe_cuda_mem_alloc_grid_gpu        (pipe) ||
        fip_pipe_cuda_mem_alloc_image_gpu       (pipe) ||
        fip_pipe_cuda_mem_alloc_result_gpu      (pipe) ||
