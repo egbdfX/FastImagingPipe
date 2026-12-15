@@ -305,21 +305,6 @@ struct FIPImageState{
         LONGLONG axis[3] = {0, 0, 0};
         int      naxis   = 0;
 
-
-        if(num_snapshots<3)
-            throw std::invalid_argument("Number of input snapshots < 3!");
-
-
-        #if 0
-        axis[0] = image_size;
-        axis[1] = image_size;
-        axis[2] = 1;
-        if(fits_create_diskfile(&fptr, output_name,        &output_status) ||
-           fits_create_imgll   (fptr,  FLOAT_IMG, 3, axis, &output_status)){
-            fits_report_error(stderr, output_status);
-            throw output_status;
-        }
-        #endif
         output_fd = fip_output_diskfile_open(&output, output_name, 1, image_size,
                                              &output_status);
         if(fits_movabs_hdu    (output,    1,       NULL, &output_status) ||
