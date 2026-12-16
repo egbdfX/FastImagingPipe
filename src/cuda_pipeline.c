@@ -1573,6 +1573,8 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_stat
     cudaError_t cudaError;
     void*  ptr = NULL;
     size_t A   = pipe->device.props.texturePitchAlignment;
+    size_t W   = pipe->device.props.warpSize * sizeof(float);
+    A          = A<W ? W : A;
 
 
     /**
