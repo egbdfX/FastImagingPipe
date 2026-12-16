@@ -1,5 +1,6 @@
 /* Includes */
 #include <stdio.h>
+#include <stdarg.h>
 
 
 /**
@@ -563,6 +564,35 @@ void                 fip_pipe_cuda_clear                     (fip_pipe_cuda_stat
     }
 }
 
+static int           fip_pipe_cuda_logv                      (fip_pipe_cuda_state*     pipe,
+                                                              int                      level,
+                                                              const char*              fmt,
+                                                              va_list                  ap){
+    if(pipe->param.verbose < level)
+        return 0;
+
+    return vfprintf(stdout, fmt, ap);
+}
+
+#if __GNUC__ >= 4
+__attribute__((format(printf, 3, 4)))
+#endif
+static int           fip_pipe_cuda_log                       (fip_pipe_cuda_state*     pipe,
+                                                              int                      level,
+                                                              const char*              fmt,
+                                                              ...){
+    va_list ap;
+    int     ret;
+
+    if(pipe->param.verbose < level)
+        return 0;
+
+    va_start(ap, fmt);
+    ret = fip_pipe_cuda_logv(pipe, level, fmt, ap);
+    va_end(ap);
+    return ret;
+}
+
 static cudaError_t   fip_pipe_cuda_device_select             (fip_pipe_cuda_state*     pipe){
     cudaError_t cudaError;
 
@@ -614,13 +644,11 @@ static cudaError_t   fip_pipe_cuda_device_select             (fip_pipe_cuda_stat
         return cudaErrorInvalidValue;
     }
 
-    if(pipe->param.verbose >= 10){
-        printf("Selected GPU %d: %s (UUID: %s, PCIe %s)\n",
-               pipe->device.ordinal,
-               pipe->device.name,
-               pipe->device.uuid,
-               pipe->device.pci);
-    }
+    fip_pipe_cuda_log(pipe, 10, "[Device] GPU %d: %s (UUID: %s, PCIe %s)\n",
+                      pipe->device.ordinal,
+                      pipe->device.name,
+                      pipe->device.uuid,
+                      pipe->device.pci);
 
     return cudaSuccess;
 }
@@ -691,6 +719,20 @@ static cudaError_t   fip_pipe_cuda_mem_plan                  (fip_pipe_cuda_stat
     memres   = fip_pipe_cuda_mem_plan_result   (pipe);
     memmax   = fip_pipe_cuda_mem_plan_max      (pipe);
 
+    fip_pipe_cuda_log(pipe, 30,
+                      "[Plan] Ring Buffer \"vis_bin\"   (depth-%zu): est. %12zu bytes\n"
+                      "[Plan] Ring Buffer \"transform\" (depth-%zu): est. %12zu bytes\n"
+                      "[Plan] Ring Buffer \"grid\"      (depth-%zu): est. %12zu bytes\n"
+                      "[Plan] Ring Buffer \"image\"     (depth-%zu): est. %12zu bytes\n",
+                      pipe->ring.depth.vis_bin,
+                      memvis + memcoord,
+                      pipe->ring.depth.transform_gpu,
+                      memtrans,
+                      pipe->ring.depth.grid,
+                      memgrid,
+                      pipe->ring.depth.image,
+                      memimage);
+
     if(pipe->param.single_image_mode){
         memest = memvis   +  /* Visibilities */
                  memcoord +  /* Coordinates */
@@ -705,7 +747,22 @@ static cudaError_t   fip_pipe_cuda_mem_plan                  (fip_pipe_cuda_stat
                  memimage +  /* Image */
                  memres   +  /* Result */
                  memmax;     /* Max */
+
+        fip_pipe_cuda_log(pipe, 30,
+                          "[Plan] Ring Buffer \"result\"    (depth-%zu): est. %12zu bytes\n"
+                          "[Plan] Ring Buffer \"maxall\"    (depth-%zu): est. %12zu bytes\n",
+                          pipe->ring.depth.result,
+                          memres,
+                          pipe->ring.depth.image,
+                          memmax);
     }
+
+    fip_pipe_cuda_log(pipe, 30,
+                      "[Plan] Estimated [%12zu Needed] %s [%12zu Free]\n"
+                      "[Plan] Estimated [%12zu Needed] %s [%12zu Total]\n"
+                      "[Plan]            --G--M--K--B             --G--M--K--B\n",
+                      memest, memest <= memfree  ? "<=" : "> ", memfree,
+                      memest, memest <= memtotal ? "<=" : "> ", memtotal);
 
     if(memest > memtotal){
         fprintf(stderr, "GPU %d (%s) too small!\n"
@@ -1123,6 +1180,11 @@ static cudaError_t   fip_pipe_cuda_npp_plan                  (fip_pipe_cuda_stat
     nppiMaxGetBufferHostSize_32f_C1R_Ctx(pipe->wrkspc.npp.image_size, &maxsz,
                                          pipe->wrkspc.npp.ctx);
     pipe->wrkspc.npp.sz = (size_t)maxsz;
+
+    fip_pipe_cuda_log(pipe, 30,
+                      "[Plan] nppiMax_32f_C1R_Ctx()   requires workspace of %6zu bytes!\n",
+                      pipe->wrkspc.npp.sz);
+
     return cudaSuccess;
 }
 
@@ -1197,6 +1259,11 @@ static cufftResult   fip_pipe_cuda_fft_plan                  (fip_pipe_cuda_stat
         fip_pipe_cuda_fft_destroy(pipe);
         return cufftError;
     }
+
+    fip_pipe_cuda_log(pipe, 30,
+                      "[Plan] cufftExecC2C()          requires workspace of %6zu bytes!\n",
+                      pipe->wrkspc.cufft.sz);
+
     return CUFFT_SUCCESS;
 }
 
@@ -1329,25 +1396,26 @@ static void          fip_pipe_cuda_timings_dump              (fip_pipe_cuda_stat
         latency    += milliseconds;
     }
 
-    printf("                              %14s + %14s  U\n", "WAITING", "WORKING");
-    printf("Average Time (Data Read):     %14.6f + %14.6f ms\n",  data_read_wait/n,  data_read/n);
-    printf("Average Time (Copy GPU):      %14.6f + %14.6f ms\n",   copy_gpu_wait/n,   copy_gpu/n);
-    printf("Average Time (Gridding):      %14.6f + %14.6f ms\n",   gridding_wait/n,   gridding/n);
-    printf("Average Time (FFT):           %14.6f + %14.6f ms\n",        fft_wait/n,        fft/n);
-    printf("Average Time (Interpolation): %14.6f + %14.6f ms\n",     interp_wait/n,     interp/n);
-    printf("Average Time (tLISI):         %14.6f + %14.6f ms\n",      tlisi_wait/n,      tlisi/n);
-    printf("Average Time (Copy GPU):      %14.6f + %14.6f ms\n",   copy_cpu_wait/n,   copy_cpu/n);
-    printf("Average Time (Data Write):    %14.6f + %14.6f ms\n", data_write_wait/n, data_write/n);
-    printf("\n");
-    printf("Average Snapshot Work:        %31.6f ms\n", (data_read+copy_gpu+gridding+fft+
-                                                         interp+tlisi+copy_cpu+data_write)/n);
-    printf("Average Snapshot Latency:     %31.6f ms\n",  latency / n);
-    printf("\n");
-    printf("Time To First Output (TTFO):  %31.6f ms\n", (double)ttfo);
-    printf("First Output To End  (FOTE):  %31.6f ms\n", (double)fote);
-    printf("\n");
+    printf("[Timing]\n");
+    printf("[Timing]                               %14s + %14s  U\n", "WAITING", "WORKING");
+    printf("[Timing] Average Time (Data Read):     %14.6f + %14.6f ms\n",  data_read_wait/n,  data_read/n);
+    printf("[Timing] Average Time (Copy GPU):      %14.6f + %14.6f ms\n",   copy_gpu_wait/n,   copy_gpu/n);
+    printf("[Timing] Average Time (Gridding):      %14.6f + %14.6f ms\n",   gridding_wait/n,   gridding/n);
+    printf("[Timing] Average Time (FFT):           %14.6f + %14.6f ms\n",        fft_wait/n,        fft/n);
+    printf("[Timing] Average Time (Interpolation): %14.6f + %14.6f ms\n",     interp_wait/n,     interp/n);
+    printf("[Timing] Average Time (tLISI):         %14.6f + %14.6f ms\n",      tlisi_wait/n,      tlisi/n);
+    printf("[Timing] Average Time (Copy GPU):      %14.6f + %14.6f ms\n",   copy_cpu_wait/n,   copy_cpu/n);
+    printf("[Timing] Average Time (Data Write):    %14.6f + %14.6f ms\n", data_write_wait/n, data_write/n);
+    printf("[Timing]\n");
+    printf("[Timing] Average Snapshot Work:        %31.6f ms\n", (data_read+copy_gpu+gridding+fft+
+                                                                  interp+tlisi+copy_cpu+data_write)/n);
+    printf("[Timing] Average Snapshot Latency:     %31.6f ms\n",  latency / n);
+    printf("[Timing]\n");
+    printf("[Timing] Time To First Output (TTFO):  %31.6f ms\n", (double)ttfo);
+    printf("[Timing] First Output To End  (FOTE):  %31.6f ms\n", (double)fote);
+    printf("[Timing]\n");
     total:
-    printf("TOTAL:                        %31.6f ms\n", (double)pipetime);
+    printf("[Timing] TOTAL:                        %31.6f ms\n", (double)pipetime);
 }
 
 static cudaError_t   fip_pipe_cuda_mem_free                  (fip_pipe_cuda_state*     pipe){
@@ -1397,9 +1465,13 @@ static cudaError_t   fip_pipe_cuda_mem_free                  (fip_pipe_cuda_stat
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_pinned  (fip_pipe_cuda_state*     pipe){
-    return cudaMallocHost(&pipe->ring.vis_bin_pinned,
-                           pipe->param.num_baselines *
-                           pipe->ring.depth.vis_bin  * (2+2) * sizeof(float));
+    cudaError_t ret;
+    ret = cudaMallocHost(&pipe->ring.vis_bin_pinned,
+                          pipe->param.num_baselines *
+                          pipe->ring.depth.vis_bin  * (2+2) * sizeof(float));
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"vis_bin_pinned\"\n",
+                      pipe->ring.vis_bin_pinned);
+    return ret;
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_gpu     (fip_pipe_cuda_state*     pipe){
@@ -1407,15 +1479,22 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_gpu     (fip_pipe_cuda_stat
     pipe->ring.stride.vis_bin = 0;
     ret = cudaMallocPitch(&pipe->ring.vis_bin_gpu,
                           &pipe->ring.stride.vis_bin,
-                          pipe->param.num_baselines * sizeof(float),
-                          pipe->ring.depth.vis_bin  * (2+2));
+                           pipe->param.num_baselines * sizeof(float),
+                           pipe->ring.depth.vis_bin  * (2+2));
     pipe->ring.stride.vis_bin /= sizeof(float);
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"vis_bin_gpu\"    (stride %8zu floats)\n",
+                      pipe->ring.vis_bin_gpu,
+                      pipe->ring.stride.vis_bin);
     return ret;
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_transform_pinned(fip_pipe_cuda_state*     pipe){
-    return cudaMallocHost(&pipe->ring.transform_pinned,
-                           pipe->ring.depth.vis_bin * 3*3*sizeof(float));
+    cudaError_t ret;
+    ret = cudaMallocHost(&pipe->ring.transform_pinned,
+                          pipe->ring.depth.vis_bin * 3*3*sizeof(float));
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"transform_pinned\"\n",
+                      pipe->ring.transform_pinned);
+    return ret;
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_grid_gpu        (fip_pipe_cuda_state*     pipe){
@@ -1426,6 +1505,9 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_grid_gpu        (fip_pipe_cuda_stat
                            pipe->param.grid_size * sizeof(cuComplex),
                            pipe->param.grid_size * pipe->ring.depth.grid);
     pipe->ring.stride.grid /= sizeof(cuComplex);
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"grid_gpu\"       (stride %8zu floats)\n",
+                      pipe->ring.grid_gpu,
+                      pipe->ring.stride.grid);
     return ret;
 }
 
@@ -1437,6 +1519,9 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_image_gpu       (fip_pipe_cuda_stat
                            pipe->param.image_size * sizeof(float),
                            pipe->param.image_size * pipe->ring.depth.image);
     pipe->ring.stride.image /= sizeof(float);
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"image_gpu\"      (stride %8zu floats)\n",
+                      pipe->ring.image_gpu,
+                      pipe->ring.stride.image);
     return ret;
 }
 
@@ -1452,24 +1537,36 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_result_gpu      (fip_pipe_cuda_stat
                               &pipe->ring.stride.result,
                                pipe->param.unit_num * sizeof(float),
                                pipe->param.unit_num * pipe->ring.depth.result);
+        pipe->ring.stride.result /= sizeof(float);
+
+        fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"result_gpu\"     (stride %8zu floats)\n",
+                          pipe->ring.result_gpu,
+                          pipe->ring.stride.result);
     }
 
-    pipe->ring.stride.result /= sizeof(float);
     return ret;
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_result_pinned   (fip_pipe_cuda_state*     pipe){
+    cudaError_t ret;
+
     if(pipe->param.single_image_mode){
         pipe->ring.result_pinned = malloc(pipe->ring.depth.result *
                                           pipe->param.image_size  *
                                           pipe->param.image_size  * sizeof(float));
-        return pipe->ring.result_pinned ? cudaSuccess : cudaErrorMemoryAllocation;
+        ret = pipe->ring.result_pinned ? cudaSuccess : cudaErrorMemoryAllocation;
     }else{
-        return cudaMallocHost(&pipe->ring.result_pinned,
-                               pipe->ring.depth.result *
-                               pipe->param.unit_num    *
-                               pipe->param.unit_num    * sizeof(float));
+        ret = cudaMallocHost(&pipe->ring.result_pinned,
+                              pipe->ring.depth.result *
+                              pipe->param.unit_num    *
+                              pipe->param.unit_num    * sizeof(float));
     }
+
+    fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"result_pinned\"%s\n",
+                      pipe->ring.result_pinned,
+                      pipe->param.single_image_mode ? " <FORCING CPU+UNPINNED>" : "");
+
+    return ret;
 }
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_state*     pipe){
@@ -1486,14 +1583,15 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_stat
      */
 
     pipe->ring.stride.transform_gpu = 16;
+    size_t transform_gpu_elems = pipe->ring.depth.transform_gpu *
+                                 pipe->ring.stride.transform_gpu;
 
-
-    size_t sz_npp       = round_up(pipe->wrkspc.npp.sz,                             A);
-    size_t sz_cufft     = round_up(pipe->wrkspc.cufft.sz,                           A);
-    size_t sz_kernel    = round_up((pipe->param.image_size/2+1)    * sizeof(float), A);
-    size_t sz_transform = round_up(pipe->ring.depth.transform_gpu  *
-                                   pipe->ring.stride.transform_gpu * sizeof(float), A);
-    size_t sz_maxall    = round_up(pipe->ring.depth.image          * sizeof(float), 1);
+    size_t kernel_taps  = (pipe->param.image_size/2+1);
+    size_t sz_npp       = round_up(pipe->wrkspc.npp.sz,                     A);
+    size_t sz_cufft     = round_up(pipe->wrkspc.cufft.sz,                   A);
+    size_t sz_kernel    = round_up(kernel_taps             * sizeof(float), A);
+    size_t sz_transform = round_up(transform_gpu_elems     * sizeof(float), A);
+    size_t sz_maxall    = round_up(pipe->ring.depth.image  * sizeof(float), A);
 
     if(pipe->param.single_image_mode){
         sz_npp    = 0;
@@ -1523,6 +1621,26 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_stat
 
         cufftSetWorkArea(pipe->wrkspc.cufft.plan,
                          pipe->wrkspc.cufft.ptr);
+
+        fip_pipe_cuda_log(pipe, 30,
+            "[Mem] [%14p] * Misc Buffer\n"
+            "[Mem]                    Minimum internal alignment: %#16zx; (=%zu bytes)\n"
+            "[Mem]                    ---------------------------------------------------------------\n"
+            "[Mem] [%14p]   * NPP         Workspace: %8zu (+%#8zx; %5zu floats)\n"
+            "[Mem] [%14p]   * cuFFT       Workspace: %8zu (+%#8zx; %5zu complex floats)\n"
+            "[Mem] [%14p]   * Convolution Kernel:    %8zu (+%#8zx; %5zu floats)\n"
+            "[Mem] [%14p]   * Ring Buffer \"transform\": %6zu (+%#8zx; %5zu 3x3 float matrices + pad)\n"
+            "[Mem] [%14p]   * Ring Buffer \"maxall\":    %6zu (+%#8zx; %5zu floats)\n"
+            "[Mem]                    ---------------------------------------------------------------\n"
+            "[Mem]                      Total:                 %8zu (+%#8zx)\n",
+            ptr, A, A,
+            pipe->wrkspc.npp.ptr,          sz_npp,       off_npp,       ceiling_divide(sz_npp,    sizeof(float)),
+            pipe->wrkspc.cufft.ptr,        sz_cufft,     off_cufft,     ceiling_divide(sz_cufft,  sizeof(cuComplex)),
+            pipe->wrkspc.conv_corr_kernel, sz_kernel,    off_kernel,    kernel_taps,
+            pipe->ring.transform_gpu,      sz_transform, off_transform, pipe->ring.depth.transform_gpu,
+            pipe->ring.max_gpu,            sz_maxall,    off_maxall,    ceiling_divide(sz_maxall, sizeof(float)),
+            O, O
+        );
     }
     return cudaError;
 }
