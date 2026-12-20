@@ -743,7 +743,8 @@ int main_image(int argc, char* argv[]){
         {"no-absolute",     0, POPT_ARG_NONE,     NULL,                   IS_SIGNED_FLAG,        "Signed   (skip fabs)",                NULL},
         {"absolute",        0, POPT_ARG_NONE,     NULL,                   IS_ABSOLUTE_FLAG,      "Absolute (use  fabs)",                NULL},
         {"no-signed",       0, POPT_ARG_NONE,     NULL,                   IS_ABSOLUTE_FLAG,      "Absolute (use  fabs)",                NULL},
-        {NULL,             0,  POPT_ARG_NONE,     NULL,                   0,                     NULL,                                  NULL},
+        {"unsigned",        0, POPT_ARG_NONE,     NULL,                   IS_ABSOLUTE_FLAG,      "Absolute (use  fabs)",                NULL},
+        {NULL,              0, POPT_ARG_NONE,     NULL,                   0,                     NULL,                                  NULL},
     };
     struct poptAlias help_alias = {NULL, '?', 0, NULL};
 
@@ -800,7 +801,7 @@ int main_image(int argc, char* argv[]){
                 min_chebyshev_moments = max_chebyshev_moments = set_chebyshev_moments;
                 break;
             case IS_SIGNED_FLAG:         /* --signed,    --no-absolute */
-            case IS_ABSOLUTE_FLAG:       /* --no-signed, --absolute */
+            case IS_ABSOLUTE_FLAG:       /* --no-signed, --absolute, --unsigned */
                 is_signed = rc == IS_SIGNED_FLAG;
                 break;
             case VERBOSE_FLAG:           /* --verbose, -v */
