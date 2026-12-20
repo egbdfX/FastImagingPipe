@@ -1466,9 +1466,10 @@ static cudaError_t   fip_pipe_cuda_mem_free                  (fip_pipe_cuda_stat
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_pinned  (fip_pipe_cuda_state*     pipe){
     cudaError_t ret;
+    size_t      rows = 2 + pipe->param.num_dimensions;
     ret = cudaMallocHost(&pipe->ring.vis_bin_pinned,
                           pipe->param.num_baselines *
-                          pipe->ring.depth.vis_bin  * (2+2) * sizeof(float));
+                          pipe->ring.depth.vis_bin  * rows * sizeof(float));
     fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"vis_bin_pinned\"\n",
                       pipe->ring.vis_bin_pinned);
     return ret;
@@ -1476,11 +1477,12 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_pinned  (fip_pipe_cuda_stat
 
 static cudaError_t   fip_pipe_cuda_mem_alloc_vis_bin_gpu     (fip_pipe_cuda_state*     pipe){
     cudaError_t ret;
+    size_t      rows = 2 + pipe->param.num_dimensions;
     pipe->ring.stride.vis_bin = 0;
     ret = cudaMallocPitch(&pipe->ring.vis_bin_gpu,
                           &pipe->ring.stride.vis_bin,
                            pipe->param.num_baselines * sizeof(float),
-                           pipe->ring.depth.vis_bin  * (2+2));
+                           pipe->ring.depth.vis_bin  * rows);
     pipe->ring.stride.vis_bin /= sizeof(float);
     fip_pipe_cuda_log(pipe, 30, "[Mem] [%14p] * Ring Buffer \"vis_bin_gpu\"    (stride %8zu floats)\n",
                       pipe->ring.vis_bin_gpu,
@@ -1684,15 +1686,17 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_late            (fip_pipe_cuda_stat
 }
 
 static float*        fip_pipe_cuda_calc_ring_vis_pinned      (fip_pipe_cuda_state*     pipe, size_t i){
+    size_t rows = 2 + pipe->param.num_dimensions;
     i %= pipe->ring.depth.vis_bin;
     return (float*)pipe->ring.vis_bin_pinned +
-                   pipe->param.num_baselines * (2+2) * i;
+                   pipe->param.num_baselines * rows * i;
 }
 
 static cufftComplex* fip_pipe_cuda_calc_ring_vis_gpu         (fip_pipe_cuda_state*     pipe, size_t i){
+    size_t rows = 2 + pipe->param.num_dimensions;
     i %= pipe->ring.depth.vis_bin;
     return (cufftComplex*)((float*)pipe->ring.vis_bin_gpu    +
-                                   pipe->ring.stride.vis_bin * (i*(2+2) + 0));
+                                   pipe->ring.stride.vis_bin * i * rows);
 }
 
 static float*        fip_pipe_cuda_calc_ring_coords_pinned   (fip_pipe_cuda_state*     pipe, size_t i){
@@ -1700,7 +1704,7 @@ static float*        fip_pipe_cuda_calc_ring_coords_pinned   (fip_pipe_cuda_stat
 }
 
 static float*        fip_pipe_cuda_calc_ring_coords_gpu      (fip_pipe_cuda_state*     pipe, size_t i){
-    return (float*)fip_pipe_cuda_calc_ring_vis_gpu(pipe, i) + pipe->ring.stride.vis_bin*2;
+    return (float*)fip_pipe_cuda_calc_ring_vis_gpu   (pipe, i) + pipe->ring.stride.vis_bin*2;
 }
 
 static float       (*fip_pipe_cuda_calc_ring_transform_pinned(fip_pipe_cuda_state*     pipe, size_t i))[3]{
@@ -1922,7 +1926,8 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                  pipe->stream.copy_gpu);
         cudaMemcpyAsync         (fip_pipe_cuda_calc_ring_coords_gpu      (pipe, i),
                                  fip_pipe_cuda_calc_ring_coords_pinned   (pipe, i),
-                                 pipe->param.num_baselines * 2 * sizeof(float),
+                                 pipe->param.num_baselines   *
+                                 pipe->param.num_dimensions  * sizeof(float),
                                  cudaMemcpyHostToDevice,
                                  pipe->stream.copy_gpu);
         fip_pipe_cuda_unlock    (pipe, i, RING_VIS_PIN,          pipe->stream.copy_gpu, 0);
