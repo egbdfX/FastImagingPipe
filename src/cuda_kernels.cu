@@ -155,7 +155,8 @@ __global__ void interp         (float*           image,
                                 const float      dc_rad,
                                 const float*     conv_corr_kernel,
                                 const float      conv_corr_norm_factor,
-                                const float      inv_num_baselines){
+                                const float      inv_num_baselines,
+                                const int        is_signed){
     const long          image_stride_l    =  image_stride;
     const size_t        image_size_half   =  image_size/2;
     const long          image_size_half_l =  image_size_half;
@@ -405,7 +406,7 @@ __global__ void interp         (float*           image,
                           conv_corr_kernel[abs(idyr)] *
                           conv_corr_norm_factor       *
                           conv_corr_norm_factor);
-        pixel_sum  = fabs(pixel_sum);
+        pixel_sum  = is_signed ? pixel_sum : fabs(pixel_sum);
 
 
         /**
@@ -595,7 +596,8 @@ void fip_cuda_kernel_interp        (dim3                cuda_grid,
                                     const float         dc_rad,
                                     const float*        conv_corr_kernel,
                                     const float         conv_corr_norm_factor,
-                                    const float         inv_num_baselines){
+                                    const float         inv_num_baselines,
+                                    const int           is_signed){
     interp<<<cuda_grid,
              cuda_thrd,
              cuda_shmem,
@@ -610,7 +612,8 @@ void fip_cuda_kernel_interp        (dim3                cuda_grid,
         dc_rad,
         conv_corr_kernel,
         conv_corr_norm_factor,
-        inv_num_baselines
+        inv_num_baselines,
+        is_signed
     );
 }
 

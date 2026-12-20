@@ -54,7 +54,8 @@ void fip_cuda_kernel_interp          (dim3                cuda_grid,
                                     const float         dc_rad,
                                     const float*        conv_corr_kernel,
                                     const float         conv_corr_norm_factor,
-                                    const float         inv_num_baselines);
+                                    const float         inv_num_baselines,
+                                    const int           is_signed);
 
 LIBFIP_PUBLIC
 void fip_cuda_kernel_tlisi         (dim3                cuda_grid,

@@ -1988,7 +1988,8 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                  pipe->param.cell_size,
                                  pipe->wrkspc.conv_corr_kernel,
                                  conv_corr_norm_factor,
-                                 inv_num_baselines);
+                                 inv_num_baselines,
+                                 pipe->param.is_signed);
         fip_pipe_cuda_unlock    (pipe, i, RING_XFORM_GPU,        pipe->stream.interpolation, 0);
         fip_pipe_cuda_unlock    (pipe, i, RING_GRID_GPU,         pipe->stream.interpolation, 0);
         if(!pipe->param.single_image_mode){
