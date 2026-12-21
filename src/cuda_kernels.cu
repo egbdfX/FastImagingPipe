@@ -169,8 +169,10 @@ __global__ void interp         (float*           image,
     const size_t idy  = blockIdx.y * blockDim.y + threadIdx.y;
     const float  V00  = transform[0][0];
     const float  V01  = transform[0][1];
+    const float  V02  = transform[0][2];
     const float  V10  = transform[1][0];
     const float  V11  = transform[1][1];
+    const float  V12  = transform[1][2];
     const float  V20  = transform[2][0];
     const float  V21  = transform[2][1];
     const float  V22  = transform[2][2];
@@ -188,6 +190,28 @@ __global__ void interp         (float*           image,
     float        pixel_sum;                          /* (ex-) dirty_pre[idy*di + idx] */
 
     if(idx<image_size && idy<image_size){
+        /**
+         * Validity check for non-sky positions.
+         *
+         * Early-exit if the pixel cannot refer to a real sky direction.
+         *
+         * NB: Formerly written as
+         *
+         *         const float root_arg = 1.0f - (t1 + v13) * (t1 + v13) - (t2 + v23) * (t2 + v23);
+         *         if (root_arg < 0.0f) {
+         *             return;
+         *         }
+         *         [...code using root_arg...]
+         *
+         *     However, in this kernel the value is unused. Therefore, rewrite it as a faster check.
+         */
+
+        const float root_check_x = dc_rad*idxr + V02;
+        const float root_check_y = dc_rad*idyr + V12;
+        if(root_check_x*root_check_x + root_check_y*root_check_y > 1.0f)
+            return;
+
+
         /**
          * Kernel (ex-)coordschange().
          *
