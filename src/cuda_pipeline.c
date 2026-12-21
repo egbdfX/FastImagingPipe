@@ -1774,14 +1774,25 @@ static void          fip_pipe_cuda_stage_data_read           (void* const p){
     fipe_pipe_cuda_callback_state* state = (fipe_pipe_cuda_callback_state*)p;
     fip_pipe_cuda_state*           pipe  = state->pipe;
     size_t                         i     = state->input_iter;
+    float                (*transform)[3] = (float(*)[3])fip_pipe_cuda_calc_ring_transform_pinned(pipe, i);
 
     state->input_cb (state->userdata0,
                      state->userdata1,
                      fip_pipe_cuda_calc_ring_vis_pinned      (pipe, i),
                      fip_pipe_cuda_calc_ring_coords_pinned   (pipe, i),
-                     fip_pipe_cuda_calc_ring_transform_pinned(pipe, i),
+                     transform,
                      pipe->param.num_baselines,
                      i);
+
+    fip_pipe_cuda_log(pipe, 40,
+                      "[Input] Transform Matrix at iteration %zu:\n"
+                      "[Input]    %14.10f  %14.10f  %14.10f\n"
+                      "[Input]    %14.10f  %14.10f  %14.10f\n"
+                      "[Input]    %14.10f  %14.10f  %14.10f\n",
+                      state->input_iter,
+                      (double)transform[0][0], (double)transform[0][1], (double)transform[0][2],
+                      (double)transform[1][0], (double)transform[1][1], (double)transform[1][2],
+                      (double)transform[2][0], (double)transform[2][1], (double)transform[2][2]);
 
     state->input_iter++;
 }
