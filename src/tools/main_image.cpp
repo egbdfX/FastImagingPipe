@@ -231,8 +231,6 @@ struct FIPImageState{
         num_baselines = num_rows_max * num_channels;
         if(num_baselines<=0)
             throw std::invalid_argument("Input MeasurementSet has no baselines!");
-        if(num_snapshots<3)
-            throw std::invalid_argument("Input MeasurementSet has < 3 snapshots!");
 
 
         /**
