@@ -560,7 +560,7 @@ struct FIPPipelineState{
         fip_matrix_3x3_svd     (eigenvectors, covariance, 1e-10, 32);
         fip_matrix_3x3_castd2f (transform,    eigenvectors, 0);
 
-        if(transform[1][1]*array_center < 0){
+        if(array_center != 0 && transform[1][1]*array_center < 0){
             /* Orient row 1 against array_center */
             transform[1][0] = -transform[1][0];
             transform[1][1] = -transform[1][1];
