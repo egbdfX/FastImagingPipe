@@ -210,6 +210,17 @@ struct FIPImageState{
         for(long long i=0;i<num_channels;i++)
             chan_freq_sum += chan_freq[i];
 
+        array_center = 0;
+        Table observation = this->input.keywordSet().asTable("OBSERVATION");
+        if(observation.nrow() > 0 &&
+           observation.tableDesc().isColumn("ARRAY_CENTER")){
+            ROArrayColumn<Double> array_center_col(observation, "ARRAY_CENTER");
+            Vector<Double> array_center_vec = array_center_col.get(0);
+            if(array_center_vec.size() > 0){
+                array_center = array_center_vec[0];
+            }
+        }
+
 
         /**
          * Determine number of snapshots and (maximum) number of baselines in
@@ -536,7 +547,7 @@ struct FIPImageState{
         fip_matrix_3x3_svd     (eigenvectors, covariance, 1e-10, 32);
         fip_matrix_3x3_castd2f (transform,    eigenvectors, 0);
 
-        if(transform[1][1]*array_center >= 0){
+        if(transform[1][1]*array_center < 0){
             /* Orient row 1 against array_center */
             transform[1][0] = -transform[1][0];
             transform[1][1] = -transform[1][1];
