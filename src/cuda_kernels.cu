@@ -114,6 +114,10 @@ __global__ void gridding       (cuComplex*       grid,
 
 
     if(idx < num_baselines){
+        v = visibilities[idx];
+        if(v.x == 0 && v.y == 0)
+            return;
+
         const float r1_pos = coords[idx*2+0] * r1r2_scale;
         const float r2_pos = coords[idx*2+1] * r1r2_scale;
         const long  r1_min = max((long)ceilf (r1_pos - half_support), grid_min_r1r2);
@@ -137,7 +141,6 @@ __global__ void gridding       (cuComplex*       grid,
                 if((r1+r2) & 1)
                     k = -k;
 
-                v = visibilities[idx];
                 atomicAdd(&grid_origin[r1*grid_stride_l + r2].x, (v.x/weight) * k);
                 atomicAdd(&grid_origin[r1*grid_stride_l + r2].y, (v.y/weight) * k);
             }
