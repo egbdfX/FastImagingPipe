@@ -452,7 +452,7 @@ __global__ void interp         (float*           image,
         const float value = pixel_sum * inv_num_baselines;
 
         if(fabs(LL) < image_size_half_l-1 &&
-           fabs(MM) < image_size_half_l-1){
+           fabs(MM) < image_size_half_l-1 && value != 0){
             const float LLf  = floorf(LL);
             const float MMf  = floorf(MM);
             const float LLc  = ceilf (LL);/* Theoretically LLf+1 except if LL was integer */
