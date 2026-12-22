@@ -1629,14 +1629,14 @@ static cudaError_t   fip_pipe_cuda_mem_alloc_misc_gpu        (fip_pipe_cuda_stat
         fip_pipe_cuda_log(pipe, 30,
             "[Mem] [%14p] * Misc Buffer\n"
             "[Mem]                    Minimum internal alignment: %#16zx; (=%zu bytes)\n"
-            "[Mem]                    ---------------------------------------------------------------\n"
-            "[Mem] [%14p]   * NPP         Workspace: %8zu (+%#8zx; %5zu floats)\n"
-            "[Mem] [%14p]   * cuFFT       Workspace: %8zu (+%#8zx; %5zu complex floats)\n"
-            "[Mem] [%14p]   * Convolution Kernel:    %8zu (+%#8zx; %5zu floats)\n"
-            "[Mem] [%14p]   * Ring Buffer \"transform\": %6zu (+%#8zx; %5zu 3x3 float matrices + pad)\n"
-            "[Mem] [%14p]   * Ring Buffer \"maxall\":    %6zu (+%#8zx; %5zu floats)\n"
-            "[Mem]                    ---------------------------------------------------------------\n"
-            "[Mem]                      Total:                 %8zu (+%#8zx)\n",
+            "[Mem]                    -------------------------------------------------------------------\n"
+            "[Mem] [%14p]   * NPP         Workspace: %10zu (+%#10zx; %5zu floats)\n"
+            "[Mem] [%14p]   * cuFFT       Workspace: %10zu (+%#10zx; %5zu complex floats)\n"
+            "[Mem] [%14p]   * Convolution Kernel:    %10zu (+%#10zx; %5zu floats)\n"
+            "[Mem] [%14p]   * Ring Buffer \"transform\": %8zu (+%#10zx; %5zu 3x3 float matrices + pad)\n"
+            "[Mem] [%14p]   * Ring Buffer \"maxall\":    %8zu (+%#10zx; %5zu floats)\n"
+            "[Mem]                    -------------------------------------------------------------------\n"
+            "[Mem]                      Total:               %12zu (+%#10zx)\n",
             ptr, A, A,
             pipe->wrkspc.npp.ptr,          sz_npp,       off_npp,       ceiling_divide(sz_npp,    sizeof(float)),
             pipe->wrkspc.cufft.ptr,        sz_cufft,     off_cufft,     ceiling_divide(sz_cufft,  sizeof(cuComplex)),
