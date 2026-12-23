@@ -148,25 +148,35 @@ __global__ void gridding       (cuComplex*       grid,
     }
 }
 
-__global__ void interp         (float*           image,
-                                const cuComplex* grid,
-                                const float      transform[3][3],
-                                const size_t     image_stride,
-                                const size_t     image_size,
-                                const size_t     grid_stride,
-                                const size_t     grid_size,
-                                const float      dc_rad,
-                                const float*     conv_corr_kernel,
-                                const float      conv_corr_norm_factor,
-                                const float      inv_num_baselines,
-                                const int        is_signed){
-    const long          image_stride_l    =  image_stride;
-    const size_t        image_size_half   =  image_size/2;
-    const long          image_size_half_l =  image_size_half;
-    float*              image_origin      = &image[image_size_half*image_stride + image_size_half];
-    const long          grid_stride_l     =  grid_stride;
-    const size_t        grid_size_half    =  grid_size/2;
-    const cuComplex*    grid_origin       = &grid[grid_size_half  *grid_stride  + grid_size_half];
+template <typename grid_t> __device__        float interp_grid_read  (const grid_t*    grid_origin, const long offset);
+
+template <>                __device__ inline float interp_grid_read<>(const float*     grid_origin, const long offset){
+    return grid_origin[offset];
+}
+template <>                __device__ inline float interp_grid_read<>(const cuComplex* grid_origin, const long offset){
+    return grid_origin[offset].x;
+}
+
+template <typename grid_t=cuComplex>
+__global__ void interp         (float*        image,
+                                const grid_t* grid,
+                                const float   transform[3][3],
+                                const size_t  image_stride,
+                                const size_t  image_size,
+                                const size_t  grid_stride,
+                                const size_t  grid_size,
+                                const float   dc_rad,
+                                const float*  conv_corr_kernel,
+                                const float   conv_corr_norm_factor,
+                                const float   inv_num_baselines,
+                                const int     is_signed){
+    const long    image_stride_l    =  image_stride;
+    const size_t  image_size_half   =  image_size/2;
+    const long    image_size_half_l =  image_size_half;
+    float*        image_origin      = &image[image_size_half*image_stride + image_size_half];
+    const long    grid_stride_l     =  grid_stride;
+    const size_t  grid_size_half    =  grid_size/2;
+    const grid_t* grid_origin       = &grid[grid_size_half  *grid_stride  + grid_size_half];
 
     const size_t idx  = blockIdx.x * blockDim.x + threadIdx.x;
     const size_t idy  = blockIdx.y * blockDim.y + threadIdx.y;
@@ -412,7 +422,7 @@ __global__ void interp         (float*           image,
          * Avoid spill and reload by not writing out to memory in this part of the fusion.
          */
 
-        pixel_sum = grid_origin[grid_stride_l*idyr + idxr].x;
+        pixel_sum = interp_grid_read<grid_t>(grid_origin, grid_stride_l*idyr + idxr);
         if(idxr+idyr & 1){
             pixel_sum = - pixel_sum;
         }
