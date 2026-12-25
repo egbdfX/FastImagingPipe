@@ -58,6 +58,24 @@ void fip_cuda_kernel_interpcf      (dim3                cuda_grid,
                                     const int           is_signed);
 
 LIBFIP_PUBLIC
+void fip_cuda_kernel_interpf       (dim3                cuda_grid,
+                                    dim3                cuda_thrd,
+                                    size_t              cuda_shmem,
+                                    cudaStream_t        cuda_stream,
+                                    float*              image,
+                                    const void*         grid,
+                                    const float         transform[3][3],
+                                    const size_t        image_stride,
+                                    const size_t        image_size,
+                                    const size_t        grid_stride,
+                                    const size_t        grid_size,
+                                    const float         dc_rad,
+                                    const float*        conv_corr_kernel,
+                                    const float         conv_corr_norm_factor,
+                                    const float         inv_num_baselines,
+                                    const int           is_signed);
+
+LIBFIP_PUBLIC
 void fip_cuda_kernel_tlisi         (dim3                cuda_grid,
                                     dim3                cuda_thrd,
                                     size_t              cuda_shmem,
