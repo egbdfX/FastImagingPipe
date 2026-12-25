@@ -1986,7 +1986,7 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                  pipe->ring.stride.image *
                                  pipe->param.image_size  * sizeof(float),
                                  pipe->stream.interpolation);
-        fip_cuda_kernel_interp  (pipe->launch.Bs,
+        fip_cuda_kernel_interpcf(pipe->launch.Bs,
                                  pipe->launch.Ts, 0,
                                  pipe->stream.interpolation,
                                  fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),

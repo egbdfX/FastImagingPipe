@@ -40,7 +40,7 @@ void fip_cuda_kernel_gridding      (dim3                cuda_grid,
                                     const float         r1r2_scale);
 
 LIBFIP_PUBLIC
-void fip_cuda_kernel_interp          (dim3                cuda_grid,
+void fip_cuda_kernel_interpcf      (dim3                cuda_grid,
                                     dim3                cuda_thrd,
                                     size_t              cuda_shmem,
                                     cudaStream_t        cuda_stream,
