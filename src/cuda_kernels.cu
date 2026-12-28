@@ -66,6 +66,26 @@ __device__ float exp_semicircle(const float beta, const float x){
     return xx > 1.0f ? 0.0f : expf(beta*(sqrtf(1.0f - xx) - 1.0f));
 }
 
+__device__ inline float jnf_series(int n, float a){
+    const float half_alpha       = 0.5f * a;
+    const float quarter_alpha_sq = half_alpha * half_alpha;
+
+    int m, k;
+    float sum, term = 1.0f;
+
+    for(m=1; m<=n; m++)
+        term *= half_alpha/m;
+
+    for(sum=term, k=1; k<32; k++){
+        term *= -quarter_alpha_sq / (k * (n+k));
+        sum += term;
+        if(fabsf(term) < 1.0e-7f * (1.0f + fabsf(sum)))
+            break;
+    }
+
+    return sum;
+}
+
 __device__ inline float compute_root_arg(const float t0, const float t1){
     const float t0a = fabsf(t0);
     const float t1a = fabsf(t1);
