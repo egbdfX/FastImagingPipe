@@ -176,6 +176,144 @@ __global__ void gridding       (cuComplex*       grid,
     }
 }
 
+/**
+ * @brief Accumulation kernel (3D).
+ *
+ * This kernel is a "streaming" version of a previous strategy that received a
+ * complete stack of (K x N_slab) grids at once and looped over them roughly as:
+ *
+ *     ------------------------------------------------------------------------
+ *     const float root_arg = 1.0f - root_check_x*root_check_x -
+ *                                   root_check_y*root_check_y;
+ *     const float branch_sign = (V22 >= 0.0f) ? 1.0f : -1.0f;
+ *     const float t3 = -V22 + branch_sign * sqrtf(root_arg);
+ *     const float alpha = 2.0f * M_PI * t3 * slab_half_range;
+ *     float jvals[CHEB_MAX_MOMENTS];
+ *     bessel_sequence(alpha, num_terms - 1, jvals);
+ *     pixel_sum = 0.0f;
+ *     for (int local_slab_idx = 0; local_slab_idx < num_slabs; ++local_slab_idx) {
+ *         const int slab_idx = slab_start + local_slab_idx;
+ *         const float r3_centre = r3_min + (slab_idx + 0.5f) * slab_width;
+ *         const float beta = 2.0f * M_PI * t3 * r3_centre;
+ *         ...
+ *         for (int term = 0; term < num_terms; ++term) {
+ *             const cufftComplex moment = r_grid_stack[slab_idx][term][idyr][idxr];
+ *             //                                                       ^^^^^^^^^^
+ *             //                                       (Actually, these two had been reversed)
+ *             if(term == 0){
+ *                 const complex coeff = (cosf(beta) * jvals[term],
+ *                                        sinf(beta) * jvals[term]);
+ *             }else{
+ *                 const float   amplitude = 2.0f * jvals[term];
+ *                 const complex coeff     = amplitude * (
+ *                     (+cb, +sb)     if term === 0 (mod 4);
+ *                     (-sb, +cb)     if term === 1 (mod 4);
+ *                     (-cb, -sb)     if term === 2 (mod 4);
+ *                     (+sb, -cb)     if term === 3 (mod 4);
+ *                 );
+ *             }
+ *             pixel_sum += real_complex_product(coeff.r, coeff.i, moment);
+ *         }
+ *     }
+ *
+ *     __device__ float real_complex_product(float ar, float ai, cufftComplex z) {
+ *         return ar * z.x - ai * z.y;
+ *     }
+ *     ------------------------------------------------------------------------
+ *
+ * The problem is that this required an enormous amount of RAM for the grids,
+ * which are the largest single buffers allocated in the pipeline.
+ *
+ * Here, we only do one accumulation at a time, with only a single phase factor
+ * computed per call.
+ */
+
+__global__ void accumulate     (float*           __restrict__ image,
+                                const cuComplex* __restrict__ grid,
+                                const float    (*__restrict__ transform)[3],
+                                const size_t                  image_stride,
+                                const size_t                  image_size,
+                                const size_t                  grid_stride,
+                                const size_t                  grid_size,
+                                const float                   dc_rad,
+                                const float                   slab_half_range,
+                                const float                   slab_centre,
+                                const int                     order){
+    const size_t     image_size_half   =  image_size/2;
+    const long       image_size_half_l =  image_size_half;
+    const long       grid_stride_l     =  grid_stride;
+    const size_t     grid_size_half    =  grid_size/2;
+    const cuComplex* grid_origin       = &grid[grid_size_half  *grid_stride  + grid_size_half];
+
+    const size_t idx  = blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t idy  = blockIdx.y * blockDim.y + threadIdx.y;
+    const float  V02  = transform[0][2];
+    const float  V12  = transform[1][2];
+    const float  V22  = transform[2][2];
+    const long   idxr = (long)idx - image_size_half_l; /* Reduced by half image size. Integer */
+    const long   idyr = (long)idy - image_size_half_l; /* Reduced by half image size. Integer */
+
+    cuComplex    moment, coeff;
+    float        addend, amplitude;
+    float        bessel;
+
+    if(idx<image_size && idy<image_size){
+        /**
+         * Validity check for non-sky positions.
+         *
+         * Early-exit if the pixel cannot refer to a real sky direction.
+         */
+
+        const float root_arg = compute_root_arg(fmaf(dc_rad, idxr, V02),
+                                                fmaf(dc_rad, idyr, V12));
+        if(root_arg < 0.0f)
+            return;
+
+
+        /**
+         * Compute the alpha "angle",
+         *
+         *     alpha = 2*pi*slab_half_range*t3
+         */
+
+        const float t2 = copysignf(sqrtf(root_arg), V22) - V22;
+        const float alpha = 2.0f*M_PI*slab_half_range*t2;
+
+        #if BESSEL_VARIANT+0 == 0
+        bessel = jnf_series(order, alpha);
+        #else
+        bessel = jnf       (order, alpha);
+        #endif
+
+        sincospif(2.0f*slab_centre*t2, &coeff.y, &coeff.x);
+        if(order == 0){
+            amplitude = bessel;
+        }else{
+            amplitude = bessel * 2.0f;
+            switch(order&3){
+                case 1: coeff = make_cuComplex(-coeff.y, +coeff.x); break;
+                case 2: coeff = make_cuComplex(-coeff.x, -coeff.y); break;
+                case 3: coeff = make_cuComplex(+coeff.y, -coeff.x); break;
+            }
+        }
+
+        moment = grid_origin[grid_stride_l*idyr + idxr];
+        addend = amplitude * (coeff.x*moment.x - coeff.y*moment.y); /* amplitude * Re{coeff * moment} */
+
+
+        /**
+         * Perform accumulation.
+         *
+         * This does not require atomics because every thread writes to its own
+         * accumulator, and the accumulate kernels are invoked sequentially upon
+         * FFT'ed grids as they stream in.
+         */
+
+        if(addend)
+            image[image_stride*idy + idx] += addend;
+    }
+}
+
 template <typename grid_t> __device__        float interp_grid_read  (const grid_t*    grid_origin, const long offset);
 
 template <>                __device__ inline float interp_grid_read<>(const float*     grid_origin, const long offset){
@@ -633,6 +771,39 @@ void fip_cuda_kernel_gridding      (dim3                cuda_grid,
         grid_size,
         num_baselines,
         r1r2_scale
+    );
+}
+
+void fip_cuda_kernel_accumulate    (dim3                cuda_grid,
+                                    dim3                cuda_thrd,
+                                    size_t              cuda_shmem,
+                                    cudaStream_t        cuda_stream,
+                                    float*              image,
+                                    const void*         grid,
+                                    const float         transform[3][3],
+                                    const size_t        image_stride,
+                                    const size_t        image_size,
+                                    const size_t        grid_stride,
+                                    const size_t        grid_size,
+                                    const float         dc_rad,
+                                    const float         slab_half_range,
+                                    const float         slab_centre,
+                                    const int           order){
+    accumulate<<<cuda_grid,
+                 cuda_thrd,
+                 cuda_shmem,
+                 cuda_stream>>>(
+        image,
+        (const cuComplex*)grid,
+        transform,
+        image_stride,
+        image_size,
+        grid_stride,
+        grid_size,
+        dc_rad,
+        slab_half_range,
+        slab_centre,
+        order
     );
 }
 
