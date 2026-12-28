@@ -66,6 +66,14 @@ __device__ float exp_semicircle(const float beta, const float x){
     return xx > 1.0f ? 0.0f : expf(beta*(sqrtf(1.0f - xx) - 1.0f));
 }
 
+__device__ inline float compute_root_arg(const float t0, const float t1){
+    const float t0a = fabsf(t0);
+    const float t1a = fabsf(t1);
+    const float tmn = fminf(t0a, t1a);
+    const float tmx = fmaxf(t0a, t1a);
+    return fmaf(-tmn, tmn, fmaf(-tmx, tmx, 1.0f));
+}
+
 __global__ void convkernel     (float*           conv_corr_kernel,
                                 size_t           image_size,
                                 size_t           grid_size,
@@ -207,21 +215,10 @@ __global__ void interp         (float*        image,
          * Validity check for non-sky positions.
          *
          * Early-exit if the pixel cannot refer to a real sky direction.
-         *
-         * NB: Formerly written as
-         *
-         *         const float root_arg = 1.0f - (t1 + v13) * (t1 + v13) - (t2 + v23) * (t2 + v23);
-         *         if (root_arg < 0.0f) {
-         *             return;
-         *         }
-         *         [...code using root_arg...]
-         *
-         *     However, in this kernel the value is unused. Therefore, rewrite it as a faster check.
          */
 
-        const float root_check_x = dc_rad*idxr + V02;
-        const float root_check_y = dc_rad*idyr + V12;
-        if(root_check_x*root_check_x + root_check_y*root_check_y > 1.0f)
+        if(compute_root_arg(fmaf(dc_rad, idxr, V02),
+                            fmaf(dc_rad, idyr, V12)) < 0.0f)
             return;
 
 
