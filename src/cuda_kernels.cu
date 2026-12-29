@@ -86,6 +86,18 @@ __device__ inline float jnf_series(int n, float a){
     return sum;
 }
 
+__device__ inline float chebyshev_poly1f(unsigned n, float s){
+    float chpp=1.0f, chp=s, ch=0.0f, two_s=2.0f*s;
+    switch(n){
+        case 0: return chpp;
+        case 1: return chp;
+        default:
+            while(n-- >= 2U)
+                ch=fmaf(two_s, chp, -chpp), chpp=chp, chp=ch;
+    }
+    return ch;
+}
+
 __device__ inline float compute_root_arg(const float t0, const float t1){
     const float t0a = fabsf(t0);
     const float t1a = fabsf(t1);
@@ -171,6 +183,85 @@ __global__ void gridding       (cuComplex*       grid,
 
                 atomicAdd(&grid_origin[r1*grid_stride_l + r2].x, (v.x/weight) * k);
                 atomicAdd(&grid_origin[r1*grid_stride_l + r2].y, (v.y/weight) * k);
+            }
+        }
+    }
+}
+
+__global__ void gridding3d     (cuComplex*       grid,
+                                const cuComplex* visibilities,
+                                const float*     coords,
+                                const float      transform[3][3],
+                                const size_t     grid_stride,
+                                const size_t     grid_size,
+                                const size_t     num_baselines,
+                                const float      r1r2_scale,
+                                const float      slab_min,
+                                const float      slab_centre,
+                                const float      slab_max,
+                                const float      inv_slab_half_range,
+                                const int        order){
+    const int     KERNEL_SUPPORT_BOUND = 16;
+    const int     support              = 8;
+    const int     half_support         = support / 2;
+    const float   inv_half_support     = 1.0f / half_support;
+    const float   beta                 = 15.3704324328;
+    const float   weight               = fabsf(transform[0][0]*transform[1][1] -
+                                               transform[0][1]*transform[1][0]);
+    const size_t  idx                  = blockIdx.x * blockDim.x + threadIdx.x;
+    const long    grid_size_l          = (long)grid_size;
+    const long    grid_stride_l        = (long)grid_stride;
+    const long    grid_min_r1r2        = -grid_size_l      / 2;
+    const long    grid_max_r1r2        = (grid_size_l - 1) / 2;
+    const size_t  grid_size_half       =  grid_size        / 2;
+    cuComplex*    grid_origin          = &grid[grid_stride*grid_size_half +
+                                                              grid_size_half];
+    cuComplex     v;
+    float         k;
+    float         r1_kernel[KERNEL_SUPPORT_BOUND];
+    float         r2_kernel[KERNEL_SUPPORT_BOUND];
+    long          r1, r2;
+
+
+    if(idx < num_baselines){
+        v = visibilities[idx];
+        if(v.x == 0 && v.y == 0)
+            return;
+
+        const float r3 = coords[idx*3+2];
+        if(r3 <  slab_min ||
+           r3 >= slab_max)
+            return;
+
+        const float r1_pos = coords[idx*3+0] * r1r2_scale;
+        const float r2_pos = coords[idx*3+1] * r1r2_scale;
+        const long  r1_min = max((long)ceilf (r1_pos - half_support), grid_min_r1r2);
+        const long  r1_max = min((long)floorf(r1_pos + half_support), grid_max_r1r2);
+        const long  r2_min = max((long)ceilf (r2_pos - half_support), grid_min_r1r2);
+        const long  r2_max = min((long)floorf(r2_pos + half_support), grid_max_r1r2);
+
+        if(r1_min > r1_max ||
+           r2_min > r2_max)
+            return;
+
+        const float s      = fminf(1.0f, fmaxf(-1.0f, (r3-slab_centre) * inv_slab_half_range));
+        const float ch     = chebyshev_poly1f(order, s);
+        const float chw    = ch / weight;
+
+        for(r1=r1_min; r1<=r1_max; r1++)
+            r1_kernel[r1 - r1_min] = exp_semicircle(beta, (r1-r1_pos) * inv_half_support);
+        for(r2=r2_min; r2<=r2_max; r2++)
+            r2_kernel[r2 - r2_min] = exp_semicircle(beta, (r2-r2_pos) * inv_half_support);
+
+        for(r1=r1_min; r1<=r1_max; r1++){
+            for(r2=r2_min; r2<=r2_max; r2++){
+                k = r1_kernel[r1-r1_min] *
+                    r2_kernel[r2-r2_min];
+                if((r1+r2) & 1)
+                    k = -k;
+
+                atomicAdd(&grid_origin[r1*grid_stride_l + r2].x, v.x * (chw*k));
+                atomicAdd(&grid_origin[r1*grid_stride_l + r2].y, v.y * (chw*k));
             }
         }
     }
@@ -771,6 +862,43 @@ void fip_cuda_kernel_gridding      (dim3                cuda_grid,
         grid_size,
         num_baselines,
         r1r2_scale
+    );
+}
+
+void fip_cuda_kernel_gridding3d    (dim3                cuda_grid,
+                                    dim3                cuda_thrd,
+                                    size_t              cuda_shmem,
+                                    cudaStream_t        cuda_stream,
+                                    void*               grid,
+                                    const void*         visibilities,
+                                    const float*        coords,
+                                    const float         transform[3][3],
+                                    const size_t        grid_stride,
+                                    const size_t        grid_size,
+                                    const size_t        num_baselines,
+                                    const float         r1r2_scale,
+                                    const float         slab_min,
+                                    const float         slab_centre,
+                                    const float         slab_max,
+                                    const float         inv_slab_half_range,
+                                    const int           order){
+    gridding3d<<<cuda_grid,
+                 cuda_thrd,
+                 cuda_shmem,
+                 cuda_stream>>>(
+        (cuComplex*)grid,
+        (const cuComplex*)visibilities,
+        coords,
+        transform,
+        grid_stride,
+        grid_size,
+        num_baselines,
+        r1r2_scale,
+        slab_min,
+        slab_centre,
+        slab_max,
+        inv_slab_half_range,
+        order
     );
 }
 

@@ -40,6 +40,25 @@ void fip_cuda_kernel_gridding      (dim3                cuda_grid,
                                     const float         r1r2_scale);
 
 LIBFIP_PUBLIC
+void fip_cuda_kernel_gridding3d    (dim3                cuda_grid,
+                                    dim3                cuda_thrd,
+                                    size_t              cuda_shmem,
+                                    cudaStream_t        cuda_stream,
+                                    void*               grid,
+                                    const void*         visibilities,
+                                    const float*        coords,
+                                    const float         transform[3][3],
+                                    const size_t        grid_stride,
+                                    const size_t        grid_size,
+                                    const size_t        num_baselines,
+                                    const float         r1r2_scale,
+                                    const float         slab_min,
+                                    const float         slab_centre,
+                                    const float         slab_max,
+                                    const float         inv_slab_half_range,
+                                    const int           order);
+
+LIBFIP_PUBLIC
 void fip_cuda_kernel_accumulate    (dim3                cuda_grid,
                                     dim3                cuda_thrd,
                                     size_t              cuda_shmem,
