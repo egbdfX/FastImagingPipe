@@ -1917,8 +1917,6 @@ static int           fip_pipe_cuda_run_2d                    (fip_pipe_cuda_stat
                                                               const size_t             snap_end){
     size_t      i;
     const float conv_corr_norm_factor = 2.4937047051153827;
-    const float C                     = 1e-6;
-    const float inv_num_baselines     = 1.0f/pipe->param.num_baselines;
 
     fipe_pipe_cuda_callback_state pipe_state = {
         pipe,
@@ -2037,7 +2035,7 @@ static int           fip_pipe_cuda_run_2d                    (fip_pipe_cuda_stat
                                  pipe->param.cell_size,
                                  pipe->wrkspc.conv_corr_kernel,
                                  conv_corr_norm_factor,
-                                 inv_num_baselines,
+                                 1.0f/pipe->param.num_baselines,
                                  pipe->param.is_signed);
         fip_pipe_cuda_unlock    (pipe, i, RING_XFORM_GPU,        pipe->stream.interpolation, 0);
         fip_pipe_cuda_unlock    (pipe, i, RING_GRID_GPU,         pipe->stream.interpolation, 0);
@@ -2119,7 +2117,7 @@ static int           fip_pipe_cuda_run_2d                    (fip_pipe_cuda_stat
                                  pipe->param.image_size,
                                  pipe->param.unit_size,
                                  pipe->param.unit_num,
-                                 C,
+                                 1e-6,
                                  pipe->param.big_endian);
         fip_pipe_cuda_unlock    (pipe,i-2,RING_IMAGE_GPU,        pipe->stream.tlisi, 0);
         fip_pipe_cuda_record    (pipe, i, ITER_TLISI_DONE,       pipe->stream.tlisi, 0);
