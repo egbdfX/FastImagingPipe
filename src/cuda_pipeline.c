@@ -1814,6 +1814,23 @@ static void          fip_pipe_cuda_stage_data_write          (void* const p){
     state->output_iter++;
 }
 
+static int           fip_pipe_cuda_run_2d                    (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_cuda_input_cb   callback_input,
+                                                              fip_pipe_cuda_output_cb  callback_output,
+                                                              void*                    userdata0,
+                                                              void*                    userdata1,
+                                                              const size_t             snap_start,
+                                                              const size_t             snap_end);
+static int           fip_pipe_cuda_run_3d                    (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_cuda_input_cb   callback_input,
+                                                              fip_pipe_cuda_output_cb  callback_output,
+                                                              void*                    userdata0,
+                                                              void*                    userdata1,
+                                                              const size_t             snap_start,
+                                                              const size_t             snap_end);
+static int           fip_pipe_cuda_run_loopend               (fip_pipe_cuda_state*     pipe,
+                                                              int                      exitcode);
+
 int                  fip_pipe_cuda_run                       (fip_pipe_cuda_state*     pipe,
                                                               fip_pipe_cuda_input_cb   callback_input,
                                                               fip_pipe_cuda_output_cb  callback_output,
@@ -1821,22 +1838,6 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
                                                               void*                    userdata1,
                                                               const size_t             snap_start,
                                                               const size_t             snap_end){
-    size_t      i;
-    const float conv_corr_norm_factor = 2.4937047051153827;
-    const float C                     = 1e-6;
-    const float inv_num_baselines     = 1.0f/pipe->param.num_baselines;
-
-    fipe_pipe_cuda_callback_state pipe_state = {
-        pipe,
-        userdata0,
-        userdata1,
-        callback_input,
-        callback_output,
-        snap_start,
-        pipe->param.single_image_mode ? snap_start : snap_start+2,
-    };
-
-
     /**
      * Select device and query its properties.
      * Plan memory allocations, but do not carry them out yet.
@@ -1891,6 +1892,43 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
         return -1;
     if(fip_pipe_cuda_mem_alloc_late(pipe))
         return -1;
+
+
+    /**
+     * Select 2D or 3D pipeline.
+     */
+
+    if(pipe->param.num_dimensions == 2)
+        return fip_pipe_cuda_run_2d(pipe, callback_input, callback_output,
+                                          userdata0,      userdata1,
+                                          snap_start,     snap_end);
+    else
+        return fip_pipe_cuda_run_3d(pipe, callback_input, callback_output,
+                                          userdata0,      userdata1,
+                                          snap_start,     snap_end);
+}
+
+static int           fip_pipe_cuda_run_2d                    (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_cuda_input_cb   callback_input,
+                                                              fip_pipe_cuda_output_cb  callback_output,
+                                                              void*                    userdata0,
+                                                              void*                    userdata1,
+                                                              const size_t             snap_start,
+                                                              const size_t             snap_end){
+    size_t      i;
+    const float conv_corr_norm_factor = 2.4937047051153827;
+    const float C                     = 1e-6;
+    const float inv_num_baselines     = 1.0f/pipe->param.num_baselines;
+
+    fipe_pipe_cuda_callback_state pipe_state = {
+        pipe,
+        userdata0,
+        userdata1,
+        callback_input,
+        callback_output,
+        snap_start,
+        pipe->param.single_image_mode ? snap_start : snap_start+2,
+    };
 
 
     /**
@@ -2116,6 +2154,27 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
         if(i == snap_start+2)
             fip_pipe_cuda_record(pipe, i, PIPE_1STOUT,           pipe->stream.data_write, 0);
     }
+    return fip_pipe_cuda_run_loopend(pipe, 0);
+}
+
+static int           fip_pipe_cuda_run_3d                    (fip_pipe_cuda_state*     pipe,
+                                                              fip_pipe_cuda_input_cb   callback_input,
+                                                              fip_pipe_cuda_output_cb  callback_output,
+                                                              void*                    userdata0,
+                                                              void*                    userdata1,
+                                                              const size_t             snap_start,
+                                                              const size_t             snap_end){
+    (void)callback_input;
+    (void)callback_output;
+    (void)userdata0;
+    (void)userdata1;
+    (void)snap_start;
+    (void)snap_end;
+    return fip_pipe_cuda_run_loopend(pipe, 0);
+}
+
+static int           fip_pipe_cuda_run_loopend               (fip_pipe_cuda_state*     pipe,
+                                                              int                      exitcode){
     fip_pipe_cuda_record        (pipe, 0, LOOP_END, pipe->stream.data_write, 0);
     fip_pipe_cuda_stream_sync   (pipe);
     fip_pipe_cuda_fft_destroy   (pipe);
@@ -2125,5 +2184,5 @@ int                  fip_pipe_cuda_run                       (fip_pipe_cuda_stat
     fip_pipe_cuda_sync          (pipe, 0, PIPE_END);
     fip_pipe_cuda_timings_dump  (pipe);
     fip_pipe_cuda_event_destroy (pipe);
-    return 0;
+    return exitcode;
 }
