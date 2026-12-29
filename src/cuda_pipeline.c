@@ -475,8 +475,8 @@ int                  fip_pipe_cuda_set_opt_int               (fip_pipe_cuda_stat
         case FIP_PIPE_OPT_VERBOSITY_LEVEL:        pipe->param.verbose               = val; break;
         case FIP_PIPE_OPT_SINGLE_IMAGE_MODE:      pipe->param.single_image_mode     = val; break;
         case FIP_PIPE_OPT_NUM_DIMENSIONS:         pipe->param.num_dimensions        = val; break;
-        case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:  pipe->param.max_chebyshev_moments = val; break;
-        case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:  pipe->param.min_chebyshev_moments = val; break;
+        case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:  pipe->param.min_chebyshev_moments = val; break;
+        case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:  pipe->param.max_chebyshev_moments = val; break;
         case FIP_PIPE_OPT_TARGET_ALPHA:           pipe->param.target_alpha          = val; break;
         case FIP_PIPE_OPT_BIG_ENDIAN:             pipe->param.big_endian            = val; break;
         case FIP_PIPE_OPT_SIGNED:                 pipe->param.is_signed             = val; break;
