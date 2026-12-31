@@ -876,7 +876,7 @@ static cudaError_t   fip_pipe_cuda_mem_plan                  (fip_pipe_cuda_stat
         pipe->ring.depth.vis_bin       = 1;
         pipe->ring.depth.transform_gpu = 1;
         pipe->ring.depth.grid          = 1;
-        pipe->ring.depth.image         = 1;
+        pipe->ring.depth.image         = pipe->param.num_dimensions == 2 ? 1 : 2;
         pipe->ring.depth.result        = 1;
     }else{
         pipe->ring.depth.vis_bin       = 2;
