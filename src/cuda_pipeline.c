@@ -33,6 +33,7 @@
 
 #include "fip/cuda_kernels.h"
 #include "fip/cuda_pipeline.h"
+#include "fip/matrix_utils.h"
 
 
 /* Defines */
@@ -403,6 +404,180 @@ static size_t        ceiling_divide(size_t a, size_t b){
 static size_t        round_up(size_t x, size_t a){
     a = a<1 ? 1 : a;
     return ceiling_divide(x, a) * a;
+}
+
+/**
+ * @brief Clamp floating-point value to range [lo, hi] inclusive.
+ *
+ * @param [in] lo  Minimum value
+ * @param [in] hi  Maximum value
+ * @param [in] x   Value to be clamped, if necessary
+ * @return         Clamped value.
+ */
+
+static double        fclamp (double lo, double hi, double x){
+    return fmax (lo, fmin (hi, x));
+}
+static float         fclampf(float  lo, float  hi, float  x){
+    return fmaxf(lo, fminf(hi, x));
+}
+
+/**
+ * @brief Efficiently compute maximum value of |t3| in closed form.
+ *
+ * MATHEMATICAL SETTING
+ *
+ * We have an orthonormal matrix V and a vector t. We seek the maximum possible
+ * absolute value of t's third element, subject to the constraints that the
+ * norms of vx3 and t+vx3 are both unity:
+ *
+ *     (t1+v13)^2 + (t2+v23)^2 + (t3+v33)^2 = 1
+ *        (v13)^2 +    (v23)^2 +    (v33)^2 = 1   (from orthonormality of V)
+ *
+ *
+ * MATHEMATICAL DERIVATIONS
+ *
+ * From these equations, solving for t3, we have:
+ *
+ *     t3  = sgn(v33) * sqrt(1 - (t1+v13)^2 - (t2+v23)^2) - v33
+ *
+ * Some manipulations allow us to discover that
+ *
+ *    |t3| = | sqrt(1 -    (v13)^2 -    (v23)^2) -
+ *             sqrt(1 - (t1+v13)^2 - (t2+v23)^2) |
+ *         = | sqrt(1 -    (v13)^2 -    (v23)^2) -
+ *             sqrt(1 - t1^2 - 2*t1*v13 - v13^2 - t2^2 - 2*t2*v23 - v23^2) |
+ *
+ * Since the quantity under the radical must be non-negative and the
+ * square root is monotonic increasing, |t3| must be maximized when the
+ * difference of the quantities under the radicals are maximized, in one or the
+ * other direction.
+ *
+ * Striking out the common terms under the radicals, name their difference Q:
+ *
+ *      Q  = t1^2 + t2^2 + 2*t1*v13 + 2*t2*v23
+ *         = t.t + 2t.v           , t = [t1  t2]
+ *                                  v = [v13 v23]
+ *
+ *      Q <= 1 - v13^2 - v23^2 = v33^2
+ *
+ * of which we seek the extremas. From the Cauchy-Schwartz inequality, we know
+ * that this quantity is optimized when t and v are linearly dependent, i.e.:
+ *
+ *      t = lambda*v
+ *
+ * with a choice of lambda maximizing or minimizing Q under the constraint that
+ * Q must be less than v33^2. The maximum of |t3| will be found at one of these
+ * extremas. However, elementwise clamping of the elements of vector t to stay
+ * within bounds may rotate the vector t and cause the equation to no longer be
+ * satisfied. This is not a problem, however, as Q is component-wise separable:
+ *
+ *      Q  = t.t + 2t.v
+ *         = t1^2 + 2*t1*v13   (x-contribution)
+ *          +t2^2 + 2*t2*v23   (y-contribution)
+ *
+ * Thus, the components can be separately optimized.
+ *
+ *
+ * OPTIMIZING Q
+ *
+ *   MAXIMIZING Q (Q+)
+ *
+ *   To maximize Q, evaluate it at the corners of the image, maximally far
+ *   from the origin. Because Q = t.t + 2t.v is separable in x and y coordinates,
+ *   the contributions of both components can be maximized separately and combined.
+ *   Two possible cases are then possible:
+ *
+ *     - The maximal corner results in Q+ <= v33^2. In that case we are done.
+ *     - The maximal corner results in Q+ >  v33^2. In that case, there exists
+ *       a location between the origin and that corner which is on the boundary
+ *       and attains the maximum Q+ = v33^2.
+ *
+ *   MINIMIZING Q (Q-)
+ *
+ *   To minimize Q, evaluate it at the minimizer of Q, t = [-v13, -v23], provided
+ *   it is within range. Again, because Q = t.t + 2t.v is separable in x and y
+ *   coordinates, it can be minimized in both coordinates separately, and the
+ *   coordinates can be clamped into range separately.
+ *
+ *
+ * COMPUTING |t3| FROM Q
+ *
+ * |t3| can then be retrieved from Q and |v33| with
+ *
+ *      |t3| = | |v33| - |sqrt(|v33|^2 - Q)| |
+ *
+ * For clarity, substituting h = |v33|, we obtain
+ *
+ *      |t3| = |  h    -  sqrt(  h*h   - Q)  |
+ *
+ * This is an expression extremely prone to numerical cancellation, but it can
+ * be stabilized with
+ *
+ *           = | (h - sqrt(h*h-Q)) * (h + sqrt(h*h-Q)) / (h + sqrt(h*h-Q)) |
+ *           = | (h^2 + h*sqrt(h*h-Q) - h*sqrt(h*h-Q) - sqrt(h*h-Q)^2) / (h + sqrt(h*h-Q)) |
+ *           = | (h^2 - (h*h-Q)) / (h + sqrt(h*h-Q)) |
+ *           = | q / (h + sqrt(h*h-Q)) |
+ *
+ *
+ * COMPUTING MAXIMAL |t3| FROM Q+ AND Q-
+ *
+ * Using the above formula, evaluate |t3| at both Q+ and Q-.
+ * Return the larger of these two estimates.
+ *
+ *
+ * @param [in]  V           The 3x3 transform matrix.
+ * @param [in]  tmin        The minimal t coordinate.
+ *                          Likely to be      - 0.5 * cell_size *  image_size.
+ * @param [in]  tmax        The maximal t coordinate.
+ *                          Likely to be tmin + 1.0 * cell_size * (image_size-1).
+ */
+
+static double calc_max_abs_t3(const double V[3][3], const double tmin, const double tmax){
+    const double V02 = V[0][2];
+    const double V12 = V[1][2];
+    const double V22 = V[2][2];
+    const double h   = fabs(V22);
+
+    /* Clamp minimizer t=[-v13, -v23] within these bounds. */
+    const double t0m = fclamp(tmin, tmax, -V02);
+    const double t1m = fclamp(tmin, tmax, -V12);
+
+    /* Separable contributions to Q = t.t + t.v at corner maximizers and at clamped minimizer. */
+    const double qxm = tmin * (tmin + 2*V02); /* Q+ contribution from Q-maximizing minimal x */
+    const double qxM = tmax * (tmax + 2*V02); /* Q+ contribution from Q-maximizing maximal x */
+    const double qym = tmin * (tmin + 2*V12); /* Q+ contribution from Q-maximizing minimal y */
+    const double qyM = tmax * (tmax + 2*V12); /* Q+ contribution from Q-maximizing maximal y */
+    const double qxo = t0m  * (t0m  + 2*V02); /* Q- contribution from Q-minimizing clamped-into-range x */
+    const double qyo = t1m  * (t1m  + 2*V12); /* Q- contribution from Q-minimizing clamped-into-range y */
+
+    /* Combine separable contributions into Q+ and Q-. Clamp Q+ at its maximum, h^2. */
+    const double qM  = fmin(h*h, fmax(qxm, qxM) + fmax(qym, qyM));
+    const double qm  =                      qxo + qyo;
+
+    /* Evaluate |t3| at Q+ and Q- and select the greater of the two as the maximizer. */
+    const double dM  = h + sqrt(h*h - qM), t3M = dM>0 ? fabs(qM)/dM : 0;
+    const double dm  = h + sqrt(h*h - qm), t3m = dm>0 ? fabs(qm)/dm : 0;
+    return fmax(t3M, t3m);
+}
+
+/**
+ * @brief Select number of Chebyshev terms.
+ *
+ * @param [in] alpha_max  Maximum "alpha" quantity expected to be encountered
+ *                        by the GPU kernels. At larger alpha, the expansions
+ *                        become less accurate and begin exceeding error targets.
+ * @return Recommended number of Chebyshev terms.
+ *
+ * @note This was generated for a hard-coded error target. In the future, it
+ *       should be retired and replaced with a dynamic computation elsewhere.
+ */
+
+static int select_cheb_terms(float alpha_max){
+    if     (alpha_max <=  1.3f) return  8;
+    else if(alpha_max <=  5.8f) return 16;
+    else if(alpha_max <= 11.2f) return 24;
+    else                        return 32;
 }
 
 
@@ -1761,6 +1936,154 @@ static float*        fip_pipe_cuda_calc_ring_result_pinned   (fip_pipe_cuda_stat
 
 
 typedef struct{
+    double transform[3][3];
+
+    double tmin;
+    double tmax;
+    float  max_abs_t3;
+
+    float  span_min;
+    float  span_centre;
+    float  span_half_range;
+    float  span_half_range_true;
+    float  span_max;
+    float  span_alpha_max;
+
+    float  slab_half_range;
+    float  slab_width;
+    float  slab_alpha_max;
+
+    int    num_slabs;
+    int    num_moments;
+} fip_pipe_cuda_cheb_plan;
+
+static void          fip_pipe_cuda_iter_plan_3d              (fip_pipe_cuda_state*     pipe, size_t i,
+                                                              fip_pipe_cuda_cheb_plan* cheb){
+    int            j;
+    const float  (*transform)[3] = (const float(*)[3])fip_pipe_cuda_calc_ring_transform_pinned(pipe, i);
+    const float  (*coords)   [3] = (const float(*)[3])fip_pipe_cuda_calc_ring_coords_pinned   (pipe, i);
+
+
+    /**
+     * Maximum |t3| determination.
+     */
+
+    fip_matrix_3x3_castf2d(cheb->transform, transform, 0);
+    cheb->tmin       =             -0.5 * pipe->param.cell_size * pipe->param.image_size;
+    cheb->tmax       = cheb->tmin + 1.0 * pipe->param.cell_size * pipe->param.image_size;
+    cheb->max_abs_t3 = calc_max_abs_t3((const double(*)[3])cheb->transform,
+                                       cheb->tmin,
+                                       cheb->tmax);
+
+
+    /* Former finish_host_chebyshev_selection() */
+    /**
+     * r3 range determination.
+     *
+     * Easy enough to be done on the CPU.
+     */
+
+    cheb->span_min = +INFINITY;
+    cheb->span_max = -INFINITY;
+    for(j=0; j<pipe->param.num_baselines; j++){
+        cheb->span_min = fminf(cheb->span_min, coords[j][2]);
+        cheb->span_max = fmaxf(cheb->span_max, coords[j][2]);
+    }
+    cheb->span_centre          = 0.5f * (cheb->span_max+cheb->span_min);
+    cheb->span_half_range_true = 0.5f * (cheb->span_max-cheb->span_min);
+    cheb->span_half_range      = fmaxf(cheb->span_half_range, 1e-6);
+    cheb->span_alpha_max       = 2.0 * M_PI * cheb->max_abs_t3 * cheb->span_half_range;
+
+
+    /* Former make_chebyshev_slab_config() */
+    /**
+     * Final slab config
+     */
+
+    cheb->num_slabs       = (int)fmaxf(1.0, ceilf(cheb->span_alpha_max / pipe->param.target_alpha));
+    cheb->slab_half_range = cheb->span_half_range / cheb->num_slabs;
+    cheb->slab_width      = cheb->slab_half_range * 2.0f;
+    cheb->slab_alpha_max  = cheb->span_alpha_max  / cheb->num_slabs;
+
+
+    /* Former call to cheb_bucket_error_kernel<<<>>>() and other things. */
+    cheb->num_moments     = select_cheb_terms(cheb->slab_alpha_max);
+    cheb->num_moments     = cheb->num_moments < pipe->param.min_chebyshev_moments ?
+                            cheb->num_moments : pipe->param.min_chebyshev_moments;
+    cheb->num_moments     = cheb->num_moments > pipe->param.max_chebyshev_moments ?
+                            cheb->num_moments : pipe->param.max_chebyshev_moments;
+
+
+    /* Log */
+    fip_pipe_cuda_log(pipe, 40,
+                      "[Input] 3D Data Summary\n"
+                      "[Input]   Span\n"
+                      "[Input]        Range:                      %15.10f\n"
+                      "[Input]          Min:                        %+14.10f\n"
+                      "[Input]          Centre:                     %+14.10f\n"
+                      "[Input]           +- Half-Range (true):      %15.10f\n"
+                      "[Input]           +- Half-Range (clamped):   %15.10f\n"
+                      "[Input]          Max:                        %+14.10f\n"
+                      "[Input]        Alpha Max:                  %15f\n"
+                      "[Input]\n"
+                      "[Input]   Target Alpha:                    %15f\n"
+                      "[Input]\n"
+                      "[Input]   Slab\n"
+                      "[Input]        Alpha Max:                  %15f\n"
+                      "[Input]        Half-Range (clamped):       %15.10f\n"
+                      "[Input]        Count (N_Slab):             %15d\n"
+                      "[Input]\n"
+                      "[Input]   Selected Moment Count   (K):     %15d\n"
+                      "[Input]   # Reconstructions (N_Slab * K):  %15d\n",
+                      (double)cheb->span_max-cheb->span_min,
+                      (double)cheb->span_min,
+                      (double)cheb->span_centre,
+                      (double)cheb->span_half_range_true,
+                      (double)cheb->span_half_range,
+                      (double)cheb->span_max,
+                      (double)cheb->span_alpha_max,
+                      (double)pipe->param.target_alpha,
+                      (double)cheb->slab_alpha_max,
+                      (double)cheb->slab_half_range,
+                      (int)   cheb->num_slabs,
+                      (int)   cheb->num_moments,
+                      (int)   cheb->num_slabs * cheb->num_moments);
+}
+
+static void          fip_pipe_cuda_slab_params_3d            (fip_pipe_cuda_cheb_plan* cheb,
+                                                              int                      slab_idx,
+                                                              float*                   slab_min,
+                                                              float*                   slab_centre,
+                                                              float*                   slab_max){
+    /**
+     * The gridding kernels use slab_min (>=, inclusive) and slab_max (<, exclusive)
+     * comparisons to rapidly filter out visibilities not a member of the slab.
+     *
+     * Calculate the slab_min, slab_centre and slab_max bounds with 2i+0, +1, +2
+     * integer multipliers respectively of the quantity
+     *
+     *     slab_half_range_true = span_half_range_true / num_slabs
+     *
+     * in order to ensure that slab_max at iteration i+1 agrees exactly with
+     * slab_min at iteration i+1.
+     *
+     * Special handling:
+     *
+     *   - For the first slab, set lower bound of -INFINITY.
+     *   - For the last  slab, set upper bound of +INFINITY.
+     */
+
+    const float slab_hr_true = cheb->span_half_range_true  / cheb->num_slabs;
+    const float slab_l       = (2*slab_idx+0)*slab_hr_true + cheb->span_min;
+    const float slab_c       = (2*slab_idx+1)*slab_hr_true + cheb->span_min;
+    const float slab_h       = (2*slab_idx+2)*slab_hr_true + cheb->span_min;
+    *slab_centre = slab_c;
+    *slab_min    = slab_idx == 0                 ? -INFINITY : slab_l;
+    *slab_max    = slab_idx == cheb->num_slabs-1 ? +INFINITY : slab_h;
+}
+
+
+typedef struct{
     fip_pipe_cuda_state*    pipe;
     void*                   userdata0;
     void*                   userdata1;
@@ -1785,7 +2108,8 @@ static void          fip_pipe_cuda_stage_data_read           (void* const p){
                      i);
 
     fip_pipe_cuda_log(pipe, 40,
-                      "[Input] Transform Matrix at iteration %zu:\n"
+                      "[Input] Iteration %zu\n"
+                      "[Input] Transform Matrix:\n"
                       "[Input]    %14.10f  %14.10f  %14.10f\n"
                       "[Input]    %14.10f  %14.10f  %14.10f\n"
                       "[Input]    %14.10f  %14.10f  %14.10f\n",
@@ -2162,12 +2486,311 @@ static int           fip_pipe_cuda_run_3d                    (fip_pipe_cuda_stat
                                                               void*                    userdata1,
                                                               const size_t             snap_start,
                                                               const size_t             snap_end){
-    (void)callback_input;
-    (void)callback_output;
-    (void)userdata0;
-    (void)userdata1;
-    (void)snap_start;
-    (void)snap_end;
+    size_t      i, g;
+    int         j, k;
+    const float conv_corr_norm_factor = 2.4937047051153827;
+
+    fip_pipe_cuda_cheb_plan       cheb;
+    fipe_pipe_cuda_callback_state pipe_state = {
+        pipe,
+        userdata0,
+        userdata1,
+        callback_input,
+        callback_output,
+        snap_start,
+        pipe->param.single_image_mode ? snap_start : snap_start+2,
+    };
+
+
+    /**
+     * Main Loop
+     *
+     * Begin by calculating the coefficients of a convolution kernel that are static
+     * for the entire duration of the loop.
+     */
+
+    fip_pipe_cuda_record          (pipe, 0, LOOP_START, 0, 0);
+    fip_cuda_kernel_convkernel    (pipe->launch.Bk,
+                                   pipe->launch.Tk, 0,
+                                   pipe->stream.interpolation,
+                                   pipe->wrkspc.conv_corr_kernel,
+                                   pipe->param.image_size,
+                                   pipe->param.grid_size,
+                                   conv_corr_norm_factor);
+
+    for(g=0, i=snap_start; i<snap_end; i++){
+        /* Stream data_read */
+        fip_pipe_cuda_record      (pipe, i, ITER_START,            pipe->stream.data_read, 0);
+        fip_pipe_cuda_await       (pipe, i, ITER_DATA_READ_PREP,   pipe->stream.data_read, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_VIS_PIN,          pipe->stream.data_read, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_DATA_READ_READY,  pipe->stream.data_read, 0);
+        fip_pipe_cuda_sync        (pipe, i, ITER_DATA_READ_READY);
+        fip_pipe_cuda_stage_data_read(&pipe_state);
+        fip_pipe_cuda_record      (pipe, i, ITER_DATA_READ_DONE,   pipe->stream.data_read, 0);
+
+
+        /* Stream copy_gpu */
+        fip_pipe_cuda_await       (pipe, i, ITER_COPY_GPU_PREP,    pipe->stream.copy_gpu, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_VIS_GPU,          pipe->stream.copy_gpu, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_XFORM_GPU,        pipe->stream.copy_gpu, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_COPY_GPU_READY,   pipe->stream.copy_gpu, 0);
+        cudaMemcpyAsync           (fip_pipe_cuda_calc_ring_transform_gpu   (pipe, i),
+                                   fip_pipe_cuda_calc_ring_transform_pinned(pipe, i),
+                                   3            *            3 * sizeof(float),
+                                   cudaMemcpyHostToDevice,
+                                   pipe->stream.copy_gpu);
+        cudaMemcpyAsync           (fip_pipe_cuda_calc_ring_vis_gpu         (pipe, i),
+                                   fip_pipe_cuda_calc_ring_vis_pinned      (pipe, i),
+                                   pipe->param.num_baselines   * sizeof(cufftComplex),
+                                   cudaMemcpyHostToDevice,
+                                   pipe->stream.copy_gpu);
+        cudaMemcpyAsync           (fip_pipe_cuda_calc_ring_coords_gpu      (pipe, i),
+                                   fip_pipe_cuda_calc_ring_coords_pinned   (pipe, i),
+                                   pipe->param.num_baselines   *
+                                   pipe->param.num_dimensions  * sizeof(float),
+                                   cudaMemcpyHostToDevice,
+                                   pipe->stream.copy_gpu);
+        fip_pipe_cuda_iter_plan_3d(pipe, i, &cheb);
+        fip_pipe_cuda_unlock      (pipe, i, RING_VIS_PIN,          pipe->stream.copy_gpu, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_COPY_GPU_DONE,    pipe->stream.copy_gpu, 0);
+
+
+        /**
+         * 3D double-nested streaming loop.
+         *
+         *   - [i][all]            Block streams on the input data of snapshot [i].
+         *   - [i][interpolation]  Zero the accumulator for snapshot [i].
+         *   - [i][cpu]            Determine slab ranges and number of slabs for snapshot [i].
+         *   - foreach(slab):
+         *       - foreach(Chebyshev moment):
+         *           - [g][gridding]    Grid appropriate visibilities from input data [i].
+         *           - [g][fft]         IFFT the grid [g].
+         *           - [g][interpolate] Accumulate grid [g]'s data, with appropriate phase
+         *                              factors, into the accumulator buffer [i].
+         *           - [g][cpu]         Increment g.
+         *
+         *
+         * (*)  IMPORTANT NOTE:
+         *
+         *      On iteration i, the accumulator buffer is the buffer that will
+         *      be used in the FUTURE iteration i+1 for that iteration's image.
+         *
+         *      We abuse that storage as the accumulator because it is of the
+         *      required size (image_size x image_size) and dtype (float), and
+         *      because it is guaranteed to be available.
+         */
+
+        fip_pipe_cuda_await       (pipe, i, ITER_GRIDDING_PREP,    pipe->stream.gridding,      0);
+        fip_pipe_cuda_await       (pipe, i, ITER_GRIDDING_PREP,    pipe->stream.fft,           0);
+        fip_pipe_cuda_await       (pipe, i, ITER_GRIDDING_PREP,    pipe->stream.interpolation, 0);
+        fip_pipe_cuda_lock        (pipe,i+1,RING_IMAGE_GPU,        pipe->stream.interpolation, 0); // NB: See (*)
+        cudaMemsetAsync           (fip_pipe_cuda_calc_ring_image_gpu       (pipe, i+1), 0,
+                                   pipe->ring.stride.image *
+                                   pipe->param.image_size  * sizeof(float),
+                                   pipe->stream.interpolation);
+        for(j=0; j<cheb.num_slabs; j++){
+            float slab_min, slab_centre, slab_max;
+            fip_pipe_cuda_slab_params_3d(&cheb, j, &slab_min, &slab_centre, &slab_max);
+
+            for(k=0; k<cheb.num_moments; k++,g++){
+                /* Stream gridding */
+                fip_pipe_cuda_lock        (pipe, g, RING_GRID_GPU,         pipe->stream.gridding, 0);
+                fip_pipe_cuda_record      (pipe, i, ITER_GRIDDING_READY,   pipe->stream.gridding, 0);
+                cudaMemsetAsync           (fip_pipe_cuda_calc_ring_grid_gpu        (pipe, g), 0,
+                                           pipe->ring.stride.grid *
+                                           pipe->param.grid_size  * sizeof(cufftComplex),
+                                           pipe->stream.gridding);
+                fip_cuda_kernel_gridding3d(pipe->launch.Bg,
+                                           pipe->launch.Tg, 0,
+                                           pipe->stream.gridding,
+                                           fip_pipe_cuda_calc_ring_grid_gpu        (pipe, g),
+                                           fip_pipe_cuda_calc_ring_vis_gpu         (pipe, i), // Vis_real, Vis_imag
+                                           fip_pipe_cuda_calc_ring_coords_gpu      (pipe, i), // Bin
+                                           fip_pipe_cuda_calc_ring_transform_gpu_c (pipe, i), // V
+                                           pipe->ring.stride.grid,
+                                           pipe->param.grid_size,
+                                           pipe->param.num_baselines,
+                                           pipe->param.cell_size * pipe->param.grid_size,
+                                           slab_min,
+                                           slab_centre,
+                                           slab_max,
+                                           1.0f/cheb.slab_half_range,
+                                           k);
+                fip_pipe_cuda_unlock      (pipe, i, RING_VIS_GPU,          pipe->stream.gridding, 0);
+                fip_pipe_cuda_record      (pipe, i, ITER_GRIDDING_DONE,    pipe->stream.gridding, 0);
+
+
+                /* Stream fft */
+                fip_pipe_cuda_await       (pipe, i, ITER_FFT_PREP,         pipe->stream.fft, 0);
+                fip_pipe_cuda_record      (pipe, i, ITER_FFT_READY,        pipe->stream.fft, 0);
+                cufftExecC2C              (pipe->wrkspc.cufft.plan,
+                                           fip_pipe_cuda_calc_ring_grid_gpu        (pipe, g),
+                                           fip_pipe_cuda_calc_ring_grid_gpu        (pipe, g),
+                                           CUFFT_INVERSE);
+                fip_pipe_cuda_record      (pipe, g, ITER_FFT_DONE,         pipe->stream.fft, 0);
+
+
+                /* Stream interpolation (dual-purposed for "accumulate") */
+                fip_pipe_cuda_await       (pipe, g, ITER_INTERP_PREP,      pipe->stream.interpolation, 0);
+                fip_pipe_cuda_record      (pipe, g, ITER_INTERP_READY,     pipe->stream.interpolation, 0);
+                fip_cuda_kernel_accumulate(pipe->launch.Bs,
+                                           pipe->launch.Ts, 0,
+                                           pipe->stream.interpolation,
+                                           fip_pipe_cuda_calc_ring_image_gpu       (pipe, i+1),    // NB: See (*)
+                                           fip_pipe_cuda_calc_ring_grid_gpu        (pipe, g),
+                                           fip_pipe_cuda_calc_ring_transform_gpu_c (pipe, i),
+                                           pipe->ring.stride.image,
+                                           pipe->param.image_size,
+                                           pipe->ring.stride.grid,
+                                           pipe->param.grid_size,
+                                           pipe->param.cell_size,
+                                           cheb.slab_half_range,
+                                           slab_centre,
+                                           k);
+                fip_pipe_cuda_unlock      (pipe, g, RING_GRID_GPU,         pipe->stream.interpolation, 0);
+                fip_pipe_cuda_record      (pipe, g, ITER_INTERP_DONE,      pipe->stream.interpolation, 0);
+            }
+        }
+
+
+        /* Stream interpolation */
+        fip_pipe_cuda_await       (pipe, i, ITER_INTERP_PREP,      pipe->stream.interpolation, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_IMAGE_GPU,        pipe->stream.interpolation, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_INTERP_READY,     pipe->stream.interpolation, 0);
+        cudaMemsetAsync           (fip_pipe_cuda_calc_ring_image_gpu       (pipe, i), 0,
+                                   pipe->ring.stride.image *
+                                   pipe->param.image_size  * sizeof(float),
+                                   pipe->stream.interpolation);
+        fip_cuda_kernel_interpf   (pipe->launch.Bs,
+                                   pipe->launch.Ts, 0,
+                                   pipe->stream.interpolation,
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i+1),            // NB: See (*)
+                                   fip_pipe_cuda_calc_ring_transform_gpu_c (pipe, i),
+                                   pipe->ring.stride.image,
+                                   pipe->param.image_size,
+                                   pipe->ring.stride.image,                                        // NB: See (*)
+                                   pipe->param.image_size,                                         // NB: See (*)
+                                   pipe->param.cell_size,
+                                   pipe->wrkspc.conv_corr_kernel,
+                                   conv_corr_norm_factor,
+                                   1.0f/pipe->param.num_baselines,
+                                   pipe->param.is_signed);
+        fip_pipe_cuda_unlock      (pipe, i, RING_XFORM_GPU,        pipe->stream.interpolation, 0);
+        fip_pipe_cuda_unlock      (pipe,i+1,RING_IMAGE_GPU,        pipe->stream.interpolation, 0); // NB: See (*)
+        if(!pipe->param.single_image_mode){
+            nppiMax_32f_C1R_Ctx   (fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+                                   pipe->ring.stride.image * sizeof(float),
+                                   pipe->wrkspc.npp.image_size,
+                                   (Npp8u*)pipe->wrkspc.npp.ptr,
+                                   fip_pipe_cuda_calc_ring_max_gpu         (pipe, i),
+                                   pipe->wrkspc.npp.ctx);
+        }
+        fip_pipe_cuda_record      (pipe, i, ITER_INTERP_DONE,      pipe->stream.interpolation, 0);
+
+
+        /**
+         * Single-Image Mode [UGLY HACK].
+         *
+         * If we are running in single-image mode, we are copying out one image
+         * rather than a tLISI cube, anb breaking out at the first iteration.
+         * So use a simplified exit strategy that puts everything left on the
+         * "interpolation" stream, and break out.
+         */
+
+        if(pipe->param.single_image_mode){
+            fip_pipe_cuda_lock    (pipe, i, RING_RESULT_PIN,       pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, ITER_COPY_CPU_READY,   pipe->stream.interpolation, 0);
+            cudaMemcpy2DAsync     (fip_pipe_cuda_calc_ring_result_pinned   (pipe, i),
+                                   pipe->param.image_size   * sizeof(float),
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+                                   pipe->ring.stride.image  * sizeof(float),
+                                   pipe->param.image_size   * sizeof(float),
+                                   pipe->param.image_size,
+                                   cudaMemcpyDeviceToHost,
+                                   pipe->stream.interpolation);
+            fip_pipe_cuda_unlock  (pipe, i, RING_IMAGE_GPU,        pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, ITER_COPY_CPU_DONE,    pipe->stream.interpolation, 0);
+
+            fip_pipe_cuda_await   (pipe, i, ITER_DATA_WRITE_PREP,  pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, ITER_DATA_WRITE_READY, pipe->stream.interpolation, 0);
+            cudaStreamSynchronize (pipe->stream.interpolation);
+            fip_pipe_cuda_stage_data_write(&pipe_state);
+            fip_pipe_cuda_unlock  (pipe, i, RING_RESULT_PIN,       pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, ITER_DATA_WRITE_DONE,  pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, ITER_END,              pipe->stream.interpolation, 0);
+            fip_pipe_cuda_record  (pipe, i, PIPE_1STOUT,           pipe->stream.interpolation, 0);
+            break;
+        }
+
+
+        /**
+         * Decision point:
+         *     If fewer than 3 snapshots, we cannot yet proceed with remaining
+         *     stages of the processing pipeline.
+         */
+
+        if(i < snap_start+2){
+            fip_pipe_cuda_record  (pipe, i, ITER_END,              pipe->stream.interpolation, 0);
+            continue;
+        }
+
+
+        /* Stream tlisi */
+        fip_pipe_cuda_await       (pipe, i, ITER_TLISI_PREP,       pipe->stream.tlisi, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_RESULT_GPU,       pipe->stream.tlisi, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_TLISI_READY,      pipe->stream.tlisi, 0);
+        fip_cuda_kernel_tlisi     (pipe->launch.Bt,
+                                   pipe->launch.Tt,
+                                   pipe->launch.St,
+                                   pipe->stream.tlisi,
+                                   fip_pipe_cuda_calc_ring_result_gpu      (pipe, i),
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i),
+                                   fip_pipe_cuda_calc_ring_max_gpu         (pipe, i),
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i-1),
+                                   fip_pipe_cuda_calc_ring_max_gpu         (pipe, i-1),
+                                   fip_pipe_cuda_calc_ring_image_gpu       (pipe, i-2),
+                                   fip_pipe_cuda_calc_ring_max_gpu         (pipe, i-2),
+                                   pipe->ring.stride.result,
+                                   pipe->ring.stride.image,
+                                   pipe->param.image_size,
+                                   pipe->param.unit_size,
+                                   pipe->param.unit_num,
+                                   1e-6,
+                                   pipe->param.big_endian);
+        fip_pipe_cuda_unlock      (pipe,i-2,RING_IMAGE_GPU,        pipe->stream.tlisi, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_TLISI_DONE,       pipe->stream.tlisi, 0);
+
+
+        /* Stream copy_cpu */
+        fip_pipe_cuda_await       (pipe, i, ITER_COPY_CPU_PREP,    pipe->stream.copy_cpu, 0);
+        fip_pipe_cuda_lock        (pipe, i, RING_RESULT_PIN,       pipe->stream.copy_cpu, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_COPY_CPU_READY,   pipe->stream.copy_cpu, 0);
+        cudaMemcpy2DAsync         (fip_pipe_cuda_calc_ring_result_pinned   (pipe, i),
+                                   pipe->param.unit_num     * sizeof(float),
+                                   fip_pipe_cuda_calc_ring_result_gpu      (pipe, i),
+                                   pipe->ring.stride.result * sizeof(float),
+                                   pipe->param.unit_num     * sizeof(float),
+                                   pipe->param.unit_num,
+                                   cudaMemcpyDeviceToHost,
+                                   pipe->stream.copy_cpu);
+        fip_pipe_cuda_unlock      (pipe, i, RING_RESULT_GPU,       pipe->stream.copy_cpu, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_COPY_CPU_DONE,    pipe->stream.copy_cpu, 0);
+
+
+        /* Stream data_write */
+        fip_pipe_cuda_await       (pipe, i, ITER_DATA_WRITE_PREP,  pipe->stream.data_write, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_DATA_WRITE_READY, pipe->stream.data_write, 0);
+        cudaLaunchHostFunc        (pipe->stream.data_write,  fip_pipe_cuda_stage_data_write, &pipe_state);
+        fip_pipe_cuda_unlock      (pipe, i, RING_RESULT_PIN,       pipe->stream.data_write, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_DATA_WRITE_DONE,  pipe->stream.data_write, 0);
+        fip_pipe_cuda_record      (pipe, i, ITER_END,              pipe->stream.data_write, 0);
+
+
+        /* Record Time-to-First-Output */
+        if(i == snap_start+2)
+            fip_pipe_cuda_record  (pipe, i, PIPE_1STOUT,           pipe->stream.data_write, 0);
+    }
     return fip_pipe_cuda_run_loopend(pipe, 0);
 }
 
