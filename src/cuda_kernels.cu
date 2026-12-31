@@ -365,9 +365,59 @@ __global__ void accumulate     (float*           __restrict__ image,
          * Compute the alpha "angle",
          *
          *     alpha = 2*pi*slab_half_range*t3
+         *
+         * in numerically-accurate fashion. The expression
+         *
+         *     copysignf(sqrtf(root_arg), V22) - V22
+         *  ~= sqrt((t2+V22)^2) - V22
+         *  ~= (t2+V22) - V22
+         *  ~= t2
+         *
+         * which attempts to evaluate t2 is numerically highly prone to
+         * cancellation, because with V22 relatively large while t2 -> 0,
+         *
+         *     root_arg = (t2+V22)^2
+         *     t2 = sqrt(root_arg)-V22
+         *
+         * tends towards zero but results in loss of nearly all digits.
+         * So instead write
+         *
+         *     q = (t2)(sqrt((t2+V22)^2) + V22)
+         *       = (sqrt((t2+V22)^2) - V22)(sqrt((t2+V22)^2) + V22)
+         *       = (t2+V22)^2 - V22^2
+         *       = (t2+V22)^2 - V22^2
+         *
+         * We are able to evaluate this alternative expression because we have
+         * the dual constraints
+         *
+         *     1 = (t0+V02)^2 + (t1+V12)^2 + (t2+V22)^2
+         *     1 =    (V02)^2 +    (V12)^2 +    (V22)^2
+         *
+         * Subtracting these two sums from each other and collecting terms gives
+         *
+         *     0 = (t0+V02)^2 + (t1+V12)^2 + (t2+V22)^2
+         *        -   (V02)^2 -    (V12)^2 -    (V22)^2
+         *       = (t0+V02)^2 + (t1+V12)^2 +
+         *        -   (V02)^2 -    (V12)^2 + q
+         *    -q = (t0+V02)^2 - (V02)^2 + (t1+V12)^2 - (V12)^2
+         *       = t0*t0 + 2*t0*V02 + t1*t1 + 2*t1*V12
+         *       = t0*(t0 + 2*V02)  + t1*(t1 + 2*V12)
+         *
+         * Which can be safely and accurately evaluated. Now, dividing back by
+         * the denominator, we get
+         *
+         *    t2 = -q / (sqrt((t2+V22)^2) + V22)
+         *       = -q / (V22 + sqrt(root_arg))
+         *
+         * where the numerator is safely evaluable and the denominator does not
+         * suffer catastrophic cancellation if the square root's branch is
+         * chosen of the same sign as V22.
          */
 
-        const float t2 = copysignf(sqrtf(root_arg), V22) - V22;
+        const float t0 = dc_rad*idyr;
+        const float t1 = dc_rad*idxr;
+        const float q  = fmaf(t0, t0 + 2*V02, t1*(t1 + 2*V12));
+        const float t2 = -q / (V22 + copysignf(sqrtf(root_arg), V22));
         const float alpha = 2.0f*M_PI*slab_half_range*t2;
 
         #if BESSEL_VARIANT+0 == 0
