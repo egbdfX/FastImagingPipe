@@ -1991,7 +1991,7 @@ static void          fip_pipe_cuda_iter_plan_3d              (fip_pipe_cuda_stat
     }
     cheb->span_centre          = 0.5f * (cheb->span_max+cheb->span_min);
     cheb->span_half_range_true = 0.5f * (cheb->span_max-cheb->span_min);
-    cheb->span_half_range      = fmaxf(cheb->span_half_range, 1e-6);
+    cheb->span_half_range      = fmaxf(cheb->span_half_range_true, 1e-6);
     cheb->span_alpha_max       = 2.0 * M_PI * cheb->max_abs_t3 * cheb->span_half_range;
 
 
