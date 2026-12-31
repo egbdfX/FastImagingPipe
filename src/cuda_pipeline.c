@@ -2008,10 +2008,10 @@ static void          fip_pipe_cuda_iter_plan_3d              (fip_pipe_cuda_stat
 
     /* Former call to cheb_bucket_error_kernel<<<>>>() and other things. */
     cheb->num_moments     = select_cheb_terms(cheb->slab_alpha_max);
-    cheb->num_moments     = cheb->num_moments < pipe->param.min_chebyshev_moments ?
-                            cheb->num_moments : pipe->param.min_chebyshev_moments;
-    cheb->num_moments     = cheb->num_moments > pipe->param.max_chebyshev_moments ?
-                            cheb->num_moments : pipe->param.max_chebyshev_moments;
+    if(cheb->num_moments < pipe->param.min_chebyshev_moments)
+        cheb->num_moments = pipe->param.min_chebyshev_moments;
+    if(cheb->num_moments > pipe->param.max_chebyshev_moments)
+        cheb->num_moments = pipe->param.max_chebyshev_moments;
 
 
     /* Log */
