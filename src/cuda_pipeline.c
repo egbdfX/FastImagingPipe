@@ -31,6 +31,17 @@
 #include <cufft.h>
 #include <npp.h>
 
+
+/**
+ * cuFFT apparently only introduced the CUFFT_PLAN_NULL initialized in
+ * CUDA 13. Define our own copy in case we are building with CUDA <13.
+ */
+
+#ifndef CUFFT_PLAN_NULL
+#define CUFFT_PLAN_NULL -1
+#endif
+
+
 #include "fip/cuda_kernels.h"
 #include "fip/cuda_pipeline.h"
 #include "fip/matrix_utils.h"
