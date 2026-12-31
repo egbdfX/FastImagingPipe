@@ -23,7 +23,7 @@ enum fip_pipe_option{
     FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS,   /* int      (1+, Default K_min=8)  */
     FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS,   /* int      (1+, Default K_max=32) */
     FIP_PIPE_OPT_TARGET_ERROR,            /* float    (Default: 1e-2)  */
-    FIP_PIPE_OPT_TARGET_ALPHA,            /* int      (Default: 10)  */
+    FIP_PIPE_OPT_TARGET_ALPHA,            /* float    (Default: 10)  */
     FIP_PIPE_OPT_SIGNED,                  /* int      (Boolean: 0=use abs, !0=no abs) */
     FIP_PIPE_OPT_BIG_ENDIAN,              /* int      (Boolean: 0=LE,      !0=BE) */
     FIP_PIPE_OPT_MAX                      /* (All enumerators are below this one) */
