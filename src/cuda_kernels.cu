@@ -355,8 +355,8 @@ __global__ void accumulate     (float*           __restrict__ image,
          * Early-exit if the pixel cannot refer to a real sky direction.
          */
 
-        const float root_arg = compute_root_arg(fmaf(dc_rad, idxr, V02),
-                                                fmaf(dc_rad, idyr, V12));
+        const float root_arg = compute_root_arg(fmaf(dc_rad, idyr, V02),
+                                                fmaf(dc_rad, idxr, V12));
         if(root_arg < 0.0f)
             return;
 
@@ -466,8 +466,8 @@ __global__ void interp         (float*        image,
          * Early-exit if the pixel cannot refer to a real sky direction.
          */
 
-        if(compute_root_arg(fmaf(dc_rad, idxr, V02),
-                            fmaf(dc_rad, idyr, V12)) < 0.0f)
+        if(compute_root_arg(fmaf(dc_rad, idyr, V02),
+                            fmaf(dc_rad, idxr, V12)) < 0.0f)
             return;
 
 
