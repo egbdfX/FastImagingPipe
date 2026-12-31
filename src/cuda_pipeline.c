@@ -144,7 +144,7 @@ struct fip_pipe_cuda_state{
         int    max_chebyshev_moments;
         int    min_chebyshev_moments;
         float  target_error;
-        int    target_alpha;
+        float  target_alpha;
         int    is_signed;
         int    big_endian;
     } param;
@@ -425,7 +425,7 @@ int                  fip_pipe_cuda_alloc                     (fip_pipe_cuda_stat
     pipe->param.min_chebyshev_moments =  8;
     pipe->param.max_chebyshev_moments = 32;
     pipe->param.target_error          = 1e-2;
-    pipe->param.target_alpha          = 10;
+    pipe->param.target_alpha          = 10.0f;
 
     /* Initialize non-zero resources */
     pipe->wrkspc.cufft.plan           = CUFFT_PLAN_NULL;
@@ -446,7 +446,6 @@ int                  fip_pipe_cuda_set_opt                   (fip_pipe_cuda_stat
         case FIP_PIPE_OPT_NUM_DIMENSIONS:
         case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:
         case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:
-        case FIP_PIPE_OPT_TARGET_ALPHA:
         case FIP_PIPE_OPT_BIG_ENDIAN:
         case FIP_PIPE_OPT_SIGNED:
             return fip_pipe_cuda_set_opt_int (pipe, opt, *(int*)val);
@@ -457,6 +456,7 @@ int                  fip_pipe_cuda_set_opt                   (fip_pipe_cuda_stat
             return fip_pipe_cuda_set_opt_uint(pipe, opt, *(size_t*)val);
         case FIP_PIPE_OPT_CELL_SIZE:
         case FIP_PIPE_OPT_TARGET_ERROR:
+        case FIP_PIPE_OPT_TARGET_ALPHA:
             return fip_pipe_cuda_set_opt_flt (pipe, opt, *(float*)val);
         case FIP_PIPE_OPT_GPU_ORDINAL:
             ord = strtoll((const char*)val, &end, 10);
@@ -477,7 +477,6 @@ int                  fip_pipe_cuda_set_opt_int               (fip_pipe_cuda_stat
         case FIP_PIPE_OPT_NUM_DIMENSIONS:         pipe->param.num_dimensions        = val; break;
         case FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS:  pipe->param.min_chebyshev_moments = val; break;
         case FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS:  pipe->param.max_chebyshev_moments = val; break;
-        case FIP_PIPE_OPT_TARGET_ALPHA:           pipe->param.target_alpha          = val; break;
         case FIP_PIPE_OPT_BIG_ENDIAN:             pipe->param.big_endian            = val; break;
         case FIP_PIPE_OPT_SIGNED:                 pipe->param.is_signed             = val; break;
         case FIP_PIPE_OPT_GPU_ORDINAL:            pipe->device.ordinal              = val; break;
@@ -508,6 +507,7 @@ int                  fip_pipe_cuda_set_opt_flt               (fip_pipe_cuda_stat
     switch(opt){
         case FIP_PIPE_OPT_CELL_SIZE:     pipe->param.cell_size     = val; break;
         case FIP_PIPE_OPT_TARGET_ERROR:  pipe->param.target_error  = val; break;
+        case FIP_PIPE_OPT_TARGET_ALPHA:  pipe->param.target_alpha  = val; break;
         default:
             return -1;
     }

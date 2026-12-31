@@ -721,7 +721,7 @@ int main_image(int argc, char* argv[]){
     int       min_chebyshev_moments = 8;
     int       set_chebyshev_moments = 16;
     int       max_chebyshev_moments = 32;
-    int       target_alpha          = 10;
+    float     target_alpha          = 10.0f;
     float     target_error          = 1e-2;
 
 
@@ -746,7 +746,7 @@ int main_image(int argc, char* argv[]){
         {"cheb-mom-min",    0, POPT_ARG_INT,      &min_chebyshev_moments, MIN_CHEB_MOM_FLAG,     "Minimum number of Chebyshev moments", "N"},
         {"cheb-mom-max",    0, POPT_ARG_INT,      &max_chebyshev_moments, MAX_CHEB_MOM_FLAG,     "Maximum number of Chebyshev moments", "N"},
         {"cheb-mom",      'K', POPT_ARG_INT,      &set_chebyshev_moments, SET_CHEB_MOM_FLAG,     "Set number of Chebyshev moments",     "N"},
-        {"target-alpha",    0, POPT_ARG_INT,      &target_alpha,          TARGET_ALPHA_FLAG,     "Target alpha",                        "N"},
+        {"target-alpha",    0, POPT_ARG_FLOAT,    &target_alpha,          TARGET_ALPHA_FLAG,     "Target alpha",                        "F>0.0"},
         {"target-error",    0, POPT_ARG_FLOAT,    &target_error,          TARGET_ERROR_FLAG,     "Target error",                        "F>0.0"},
         {"signed",          0, POPT_ARG_NONE,     NULL,                   IS_SIGNED_FLAG,        "Signed   (skip fabs)",                NULL},
         {"no-absolute",     0, POPT_ARG_NONE,     NULL,                   IS_SIGNED_FLAG,        "Signed   (skip fabs)",                NULL},
@@ -961,7 +961,7 @@ int main_image(int argc, char* argv[]){
     fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_CELL_SIZE,             cell_size);
     fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_SIZE,             1);
     fip_pipe_cuda_set_opt_uint(pipe, FIP_PIPE_OPT_UNIT_NUM,              0);
-    fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_TARGET_ALPHA,          target_alpha);
+    fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_TARGET_ALPHA,          target_alpha);
     fip_pipe_cuda_set_opt_flt (pipe, FIP_PIPE_OPT_TARGET_ERROR,          target_error);
     fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_MIN_CHEBYSHEV_MOMENTS, min_chebyshev_moments);
     fip_pipe_cuda_set_opt_int (pipe, FIP_PIPE_OPT_MAX_CHEBYSHEV_MOMENTS, max_chebyshev_moments);
